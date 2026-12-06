@@ -33,7 +33,7 @@ const server = new FoundryServer(runtime, { host: "127.0.0.1", port: 0 });
 
 await runtime.start();
 try {
-  assert.equal((await runtime.listRoutes()).length, 2);
+  assert.equal((await runtime.listRoutes()).length, 3);
   assert.equal((await runtime.listPlaybookSubscriptions()).length, 0);
   assert.equal((await runtime.listBindings()).length, 1);
   const capabilities = runtime.capabilityManifest("release-planner");

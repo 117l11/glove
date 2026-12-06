@@ -1,0 +1,30 @@
+{
+  "name": "my-agent-system",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "glove foundry dev",
+    "start": "glove foundry start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "effect": "^3.22.1",
+    "glove-core": "^4.3.0",
+    "glove-foundry": "^0.5.1",
+    "glove-js": "^0.5.2",
+    "glove-memory": "^2.2.2",
+    "glove-working-environment": "^0.7.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^25.2.3",
+    "eslint": "^9.39.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.54.0"
+  }
+}

@@ -10,11 +10,15 @@ import {
 import releaseNotes from "./agents/release-planner/apps/release-notes.app.js";
 import { supportAccount, supportInbound, supportOutbound } from "./agents/release-planner/topology.js";
 import supportTransmission, { supportReply } from "./agents/release-planner/transmissions/support.transmission.js";
+import {
+  cfoReconcilerConversation,
+  cfoReconcilerInstance,
+} from "./agents/cfo-reconciler/instances.js";
 
 export const data = new MemoryFoundryDataAdapter({
   identifier: "foundry-example-data",
-  agents: [releasePlannerInstance],
-  conversations: [releasePlannerConversation],
+  agents: [releasePlannerInstance, cfoReconcilerInstance],
+  conversations: [releasePlannerConversation, cfoReconcilerConversation],
 });
 
 const binding = defineBinding({
