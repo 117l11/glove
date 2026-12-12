@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/react");
 
 const tableWrapStyle: React.CSSProperties = {
   overflowX: "auto",
@@ -169,6 +172,11 @@ const client = new GloveClient({
             "Array of tool definitions available to the agent.",
           ],
           [
+            "filterTools?",
+            "ToolFilter",
+            "Narrows the tools offered to each model request: given the tools still in play (after each tool's include), return the ones to keep. Overridable per-hook.",
+          ],
+          [
             "compaction?",
             "CompactionConfig",
             "Configuration for context window compaction. See CompactionConfig.",
@@ -195,6 +203,11 @@ const client = new GloveClient({
             "tools?",
             "ToolConfig[]",
             "Tool definitions provided at construction.",
+          ],
+          [
+            "filterTools?",
+            "ToolFilter",
+            "The per-request tool filter provided at construction.",
           ],
           [
             "compaction?",
@@ -371,6 +384,11 @@ function Chat() {
             "tools?",
             "ToolConfig[]",
             "Override the tool definitions for this hook instance.",
+          ],
+          [
+            "filterTools?",
+            "ToolFilter",
+            "Override the per-request tool filter for this hook instance. Read on every request, so a new function takes effect without rebuilding the agent.",
           ],
           [
             "compaction?",
@@ -632,6 +650,16 @@ function DebugPanel() {
             "boolean",
             "When true, the tool runs to completion even if the abort signal fires (e.g. from voice barge-in or manual interrupt). Use for mutation-critical tools like checkout forms. Defaults to false.",
           ],
+          [
+            "deferred?",
+            "boolean",
+            "Run the tool when the turn ends instead of when the model calls it, for actions that must come after the reply (sign out, end a call, hand off). The timeline shows what it did on the tool call. See Deferred Tools.",
+          ],
+          [
+            "include?",
+            "(tool, ctx) => boolean | Promise<boolean>",
+            "Asked before each model request with the tool's definition and { messages, tools, signal }: return false to leave the tool out of that request. Absent means always offered. A tool left out is refused if the model calls it anyway.",
+          ],
         ]}
       />
 
@@ -645,11 +673,25 @@ const weatherTool: ToolConfig<{ city: string }> = {
   inputSchema: z.object({ city: z.string() }),
   async do(input) {
     const res = await fetch(\`https://api.weather.example/v1?city=\${input.city}\`);
-    return res.json();
+    return { status: "success", data: await res.json() };
   },
 };`}
         language="typescript"
       />
+
+      <p>
+        Per-tool <code>include</code> runs first; <code>filterTools</code> on{" "}
+        <code>useGlove</code> or <code>GloveClient</code> then narrows what is
+        left. <code>defineTool</code> takes <code>include</code> too. See{" "}
+        <a href="/docs/per-request">Per-request tools</a>.
+      </p>
+
+      <p>
+        Set <code>deferred: true</code> on a tool whose effect must come after
+        the reply, such as signing the user out. Its <code>do</code> runs when
+        the turn ends, and the timeline shows the outcome on the tool call. See{" "}
+        <a href="/docs/deferred-tools">Deferred Tools</a>.
+      </p>
 
       {/* ------------------------------------------------------------------ */}
       <h2 id="define-tool">defineTool</h2>
@@ -716,6 +758,16 @@ const weatherTool: ToolConfig<{ city: string }> = {
             "unAbortable?",
             "boolean",
             "Tool runs to completion even if the abort signal fires. Use for mutation-critical tools like checkout.",
+          ],
+          [
+            "deferred?",
+            "boolean",
+            "Run the tool when the turn ends instead of when the model calls it, for actions that must come after the reply (sign out, end a call, hand off). The timeline shows what it did on the tool call. See Deferred Tools.",
+          ],
+          [
+            "include?",
+            "ToolInclude",
+            "Called before each model request with the tool and { messages, tools, signal }; return false to leave the tool out of that request.",
           ],
           [
             "do",
@@ -820,7 +872,7 @@ const askPreference = defineTool({
     const confirmed = await display.pushAndWait<{ message: string }, boolean>({
       input,
     });
-    return confirmed ? "User confirmed." : "User declined.";
+    return { status: "success", data: confirmed ? "User confirmed." : "User declined." };
   },
   render({ data, resolve }) {
     return (

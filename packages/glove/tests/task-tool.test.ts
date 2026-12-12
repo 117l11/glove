@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Glove, MemoryStore, Displaymanager, type ModelAdapter, type StoreAdapter } from "../src/index";
+import { Glove, MemoryStore, DisplayManager, type ModelAdapter, type StoreAdapter } from "../src/index";
 
 const todo = { content: "Run tests", activeForm: "Running tests", status: "in_progress" };
 const model: ModelAdapter = {
@@ -15,7 +15,7 @@ function createGlove(store?: StoreAdapter, adapter = model) {
   return new Glove({
     store,
     model: adapter,
-    displayManager: new Displaymanager(),
+    displayManager: new DisplayManager(),
     systemPrompt: "Manage tasks",
     compaction_config: { compaction_instructions: "Summarize" },
   });
@@ -71,7 +71,7 @@ describe("built-in task tool", () => {
     glove.fold({ name: "custom", description: "Custom", jsonSchema: { type: "object" }, async do() { return { status: "success", data: {} }; } });
     const store = new MemoryStore("build");
     glove.build(store).rebuild();
-    assert.deepEqual(glove.tools.map((tool) => tool.name), ["glove_update_tasks", "custom"]);
+    assert.deepEqual(glove.tools.map((tool) => tool.name), ["glove_update_tasks", "glove_post_to_inbox", "custom"]);
     await glove.tools[0].run({ todos: [todo] });
     assert.equal((await store.getTasks()).length, 1);
     assert.deepEqual(await initialStore.getTasks!(), []);

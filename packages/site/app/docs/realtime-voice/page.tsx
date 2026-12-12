@@ -3,7 +3,7 @@ import { CodeBlock } from "@/components/code-block";
 export const metadata = {
   title: "Realtime Voice & Avatars",
   description:
-    "Run a Glove agent on a speech-to-speech model, give it a live face, and put it in a LiveKit room.",
+    "Run a Glove agent on a speech-to-speech model, give it a live face, and put it in a LiveKit room. Compares RealtimeAgent with glove-realtime's RealtimeSession.",
 };
 
 export default function RealtimeVoicePage() {
@@ -14,11 +14,108 @@ export default function RealtimeVoicePage() {
       <p>
         The <a href="/docs/voice">cascade pipeline</a> — VAD → STT → LLM → TTS —
         bottoms out around <strong>1.3–1.6s</strong> voice-to-voice: every stage
-        adds serial latency, and end-of-turn has to be reconstructed from
-        transcripts with heuristics. A speech-to-speech model collapses the
+        adds serial latency, and end-of-turn comes from a VAD, transcript
+        heuristics or the STT provider&apos;s turn prediction{" "}
+        (<a href="/docs/voice#stt-turn-mode">Scribe v3 Live</a>) rather than
+        the model answering. A speech-to-speech model collapses the
         cascade — audio in, one model, audio out — with turn-taking decided by
         the model <em>listening</em>. Production S2S APIs run{" "}
         <strong>500–800ms</strong>.
+      </p>
+
+      <div className="docs-note">
+        <span className="docs-note-icon">◆</span>
+        <p>
+          <strong>Choosing an architecture.</strong> A realtime model can run
+          the agent&apos;s tools itself, or stay a thin front that delegates
+          slow work to a text worker and relays the result with{" "}
+          <code>rt.inject(…, &#123; respond: true &#125;)</code>.{" "}
+          <a href="/docs/voice-architectures">Voice agent architectures</a>{" "}
+          compares both with the pipeline shapes and shows the wiring.
+        </p>
+      </div>
+
+      <h2 id="which-package">Two ways to put an agent on a realtime model</h2>
+
+      <p>
+        Start new realtime agents with <code>glove-realtime</code>, including
+        voice-only agents with goals and spontaneous events. The older
+        <code> glove-voice-s2s</code> runtime remains the compatibility path for
+        existing avatar, LiveKit and Foundry <code>voiceCall</code> integrations.
+        It is independent of the new package, not a required audio layer beneath
+        it. Similarly named provider adapters are not interchangeable.
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>
+              <code>glove-voice-s2s</code> · <code>RealtimeAgent</code>
+            </th>
+            <th>
+              <a href="/docs/realtime">
+                <code>glove-realtime</code> · <code>RealtimeSession</code>
+              </a>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Best for</td>
+            <td>A thin voice front, avatars, LiveKit rooms, Foundry <code>voiceCall</code></td>
+            <td>The whole agent on the call, including camera, screen or text output</td>
+          </tr>
+          <tr>
+            <td>Tools</td>
+            <td>
+              <code>Tool.run</code> directly
+            </td>
+            <td>glove-core&apos;s Executor (validation, summaries, subagent events)</td>
+          </tr>
+          <tr>
+            <td>
+              <code>requiresPermission</code>
+            </td>
+            <td>Not enforced: exclude gated tools</td>
+            <td>Enforced: display stack, a policy, or your function</td>
+          </tr>
+          <tr>
+            <td>Store</td>
+            <td>Not written: log from events</td>
+            <td>Turns, tool calls with results, summaries; fresh sessions seeded from it</td>
+          </tr>
+          <tr>
+            <td>Subscribers</td>
+            <td>
+              <code>RealtimeAgent</code>&apos;s own events
+            </td>
+            <td>The agent&apos;s subscribers get the same events as a text turn</td>
+          </tr>
+          <tr>
+            <td>Context, goals, forms</td>
+            <td>
+              Snapshots after tools; call <code>refreshContext()</code> yourself
+            </td>
+            <td>Snapshots and turn preparation at every user turn, automatically</td>
+          </tr>
+          <tr>
+            <td>Input / output</td>
+            <td>Audio</td>
+            <td>Audio, text, images, video frames in; audio or text out</td>
+          </tr>
+          <tr>
+            <td>Long calls</td>
+            <td>Provider-managed</td>
+            <td>Reconnect, resumption, Glove-driven compaction</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p>
+        The rest of this page covers the voice stack: <code>glove-voice-s2s</code>,
+        avatars and LiveKit. For <code>glove-realtime</code>, see{" "}
+        <a href="/docs/realtime">Realtime Agents</a>.
       </p>
 
       <p>Three packages layer on top of each other:</p>
@@ -235,7 +332,11 @@ rt.inject("the lookup finished: covered until 2031", { respond: true });`}
           calls and transcripts are not persisted to the store or fired as
           subscriber events (use <code>RealtimeAgent</code>&apos;s own{" "}
           <code>user_said</code> / <code>agent_said</code> /{" "}
-          <code>tool_started</code> / <code>tool_finished</code> events to log).
+          <code>tool_started</code> / <code>tool_finished</code> events to log).{" "}
+          <a href="/docs/realtime">
+            <code>glove-realtime</code>
+          </a>
+          &apos;s <code>RealtimeSession</code> does all three.
         </p>
       </div>
 
@@ -245,6 +346,171 @@ rt.inject("the lookup finished: covered until 2031", { respond: true });`}
         prompt, and the <code>renderData</code>-stays-client-side contract — the
         bridge strips <code>renderData</code> and <code>summary</code> before
         anything reaches the provider, exactly like the model adapters do.
+      </p>
+
+      <h3 id="live-context">Keeping a live session current</h3>
+
+      <p>
+        The provider holds the conversation, so changes on your side have to be
+        pushed into it. <code>RealtimeAgent</code> has three methods for that:
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Method</th>
+            <th>What it does</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <code>inject(text, &#123; respond &#125;)</code>
+            </td>
+            <td>
+              Pushes text into the live conversation.{" "}
+              <code>respond: true</code> asks the model to say something about
+              it (an async result has landed); <code>respond: false</code> is
+              silent context (a correction, an overheard fact).
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <code>await refreshContext()</code>
+            </td>
+            <td>
+              Reads the agent&apos;s <code>getRuntimeContext()</code> (its{" "}
+              <code>addContextProvider</code> providers) and, if the snapshot
+              changed, injects it silently, prefixed &ldquo;Current runtime
+              context (supersedes earlier runtime snapshots)&rdquo;. Runs
+              automatically after <code>start()</code> connects and after each
+              successful tool call, before the result is sent. It does not
+              poll: call it after goal, form or memory changes.
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <code>await refreshSession()</code>
+            </td>
+            <td>
+              Re-sends the instructions (<code>instructions</code> or the
+              agent&apos;s system prompt) and the exposed tools through{" "}
+              <code>adapter.updateSession</code>, then calls{" "}
+              <code>refreshContext()</code>. Use it after folding a tool or
+              changing the prompt mid-call.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <CodeBlock
+        filename="live-context.ts"
+        language="typescript"
+        code={`import { Glove, DisplayManager, MemoryStore } from "glove-core";
+import { RealtimeAgent, s2sDrivenModel } from "glove-voice-s2s";
+import { z } from "zod";
+
+const agent = new Glove({
+  store: new MemoryStore("voice"),
+  model: s2sDrivenModel({ label: "s2s-front", provider: "openai", voice: "marin" }),
+  displayManager: new DisplayManager(),
+  systemPrompt: "You are a delivery desk assistant.",
+  serverMode: true,
+  compaction_config: { compaction_instructions: "Summarize briefly." },
+}).build();
+
+// App-owned state the voice model should know about, without replying to it.
+const order = { status: "packing" };
+agent.addContextProvider(() => \`Order status: \${order.status}\`);
+
+const rt = new RealtimeAgent({ agent });
+await rt.start();                // first snapshot is injected silently
+
+order.status = "shipped";
+await rt.refreshContext();       // changed snapshot → injected silently, no reply
+
+agent.fold({                     // a tool added mid-call
+  name: "track_parcel",
+  description: "Get the parcel's delivery window.",
+  inputSchema: z.object({}),
+  async do() {
+    return { status: "success", data: { window: "2pm to 4pm" } };
+  },
+});
+await rt.refreshSession();       // re-sends instructions + tools, then refreshes context
+
+rt.inject("The courier confirmed delivery before 4pm.", { respond: true }); // spoken`}
+      />
+
+      <p>
+        <a href="/docs/realtime">
+          <code>RealtimeSession</code>
+        </a>{" "}
+        does all of this on its own. It refreshes context when each user turn
+        starts, sends tool and prompt changes before a result goes back, and
+        runs the agent&apos;s turn preparers so goals and forms stay current.
+      </p>
+
+      <p>
+        A context failure during <code>start()</code> rejects and disconnects;
+        a failure after a successful tool emits <code>error</code> and still
+        sends the tool result. On GPT-Live, instruction refreshes append rather
+        than replace, and a voice change needs a new session.
+      </p>
+
+      <h3 id="ending-the-call">Letting the agent end the call</h3>
+
+      <p>
+        A speech-to-speech model follows the conversation well enough to know
+        when it is over. Give it a tool for that, and mark the tool{" "}
+        <code>deferred: true</code> so it runs after the goodbye instead of in
+        the middle of it:
+      </p>
+
+      <CodeBlock
+        filename="voice-agent.ts"
+        language="typescript"
+        code={`const agent = new Glove({ model: s2sDrivenModel({ provider: "openai" }), systemPrompt, store, displayManager, compaction_config })
+  .fold({
+    name: "end_call",
+    description: "End the call. Call it when the caller is done, then say goodbye: it runs after you finish speaking.",
+    inputSchema: z.object({ reason: z.string() }),
+    deferred: true,
+    async do({ reason }) {
+      await rt.stop();                 // the tool may stop its own session
+      await room.close(reason);
+      return { status: "success", data: "The call ended." };
+    },
+  })
+  .build();
+
+const rt = new RealtimeAgent({ agent, deferredToolReplyMs: 5_000 });
+await rt.start();`}
+      />
+
+      <ul>
+        <li>
+          The model is answered at once with an acknowledgement, so it goes on
+          to speak. The tool runs when that speech stops.
+        </li>
+        <li>
+          If the model says nothing after the acknowledgement, the tool runs
+          after <code>deferredToolReplyMs</code> (default 5 seconds).
+        </li>
+        <li>
+          A caller who interrupts the goodbye keeps the call. The queued tool
+          is dropped and the model is told, silently, that it did not run.
+        </li>
+        <li>
+          On a server-side socket the provider finishes sending audio before
+          the caller finishes hearing it. If your transport buffers audio,
+          wait for the buffer to drain inside <code>do</code>.
+        </li>
+      </ul>
+
+      <p>
+        <a href="/docs/deferred-tools">Deferred Tools</a> has the full rules
+        and the other runtimes.
       </p>
 
       <h3 id="configuration">Configuration</h3>

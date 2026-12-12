@@ -1,12 +1,21 @@
 import { Effect } from "effect";
-import type {
-  GloveFoldArgs,
-  IGloveRunnable,
-  Message,
-  StoreAdapter,
+import {
+  applyToolFilter,
+  type GloveFoldArgs,
+  type IGloveRunnable,
+  type Message,
+  type StoreAdapter,
+  type ToolFilter,
+  type ToolGroup,
+  type ToolInclude,
 } from "glove-core";
-import type { McpAdapter, McpCatalogueEntry } from "glove-mcp";
-import { mountMcp } from "glove-mcp";
+import type {
+  McpAdapter,
+  McpCatalogueEntry,
+  McpToolDef,
+  MountedMcpToolSet,
+} from "glove-mcp";
+import { connectMcpEntry, mountMcp, mountMcpToolSet } from "glove-mcp";
 import type {
   ContextAdapter,
   EntityMemoryAdapter,
@@ -230,9 +239,78 @@ export function defineSharedTool<
   }, "tool", id));
 }
 
+/** What an installed app does with one of its MCP server's tools. */
+export type FoundryAppToolDecision = "allow" | "ask" | "hide";
+
+/** One tool on an app's MCP server, as the app's tool policy sees it. */
+export interface FoundryAppMcpTool {
+  /** The tool's name on the server. */
+  readonly name: string;
+  readonly description?: string;
+  /** The server marks the tool read-only. */
+  readonly readOnly: boolean;
+  /** The server marks the tool destructive. */
+  readonly destructive: boolean;
+}
+
+/**
+ * Back an app with an MCP server. The app stays the unit a person connects:
+ * the server's tools reach the agent through the app, opened with the
+ * installation's account and filtered by the app's tool policy.
+ */
+export interface FoundryAppMcp<TConfig = unknown> {
+  /** Where the server is: a static entry, or one resolved from the installation. */
+  readonly entry:
+    | McpCatalogueEntryWithoutId
+    | ((
+        context: AgentApplicationInstallContext<TConfig>,
+      ) =>
+        | McpCatalogueEntryWithoutId
+        | Promise<McpCatalogueEntryWithoutId>
+        | Effect.Effect<McpCatalogueEntryWithoutId, unknown, never>);
+  /**
+   * Turn the installation's account session into credentials for the
+   * connection: HTTP headers for an HTTP server, environment variables for a
+   * stdio one. It runs inside the agent's `accountSessions` boundary, so
+   * Foundry never holds the credential. Omit it for a server that needs none.
+   */
+  readonly auth?: (
+    session: unknown,
+    context: AgentApplicationInstallContext<TConfig>,
+  ) => Record<string, string> | Promise<Record<string, string>>;
+  /**
+   * Decide each tool: run it, ask the person first, or leave it out. The
+   * default runs read-only tools and asks before everything else.
+   */
+  readonly tools?: (
+    tool: FoundryAppMcpTool,
+    context: AgentApplicationInstallContext<TConfig>,
+  ) => FoundryAppToolDecision;
+  /**
+   * Before each model request, whether one of the app's mounted tools is
+   * offered. `tools` decides what is mounted at all, once per installation.
+   */
+  readonly include?: ToolInclude;
+  /** Before each model request, which of the app's mounted tools are offered, decided over the set. */
+  readonly filter?: ToolFilter;
+}
+
+/** One installed app and the tools it mounted for this run. */
+export interface FoundryInstalledApp {
+  readonly id: string;
+  readonly description: string;
+  readonly accountId?: string;
+  /** The app's live tool names, with whether each only reads. */
+  readonly tools: ReadonlyArray<{ readonly name: string; readonly readOnly?: boolean }>;
+}
+
 export interface AgentApplicationOptions<
   TConfigSchema extends z.ZodType | undefined = undefined,
 > extends ConfiguredCapability<TConfigSchema> {
+  /** Tools from an MCP server, connected with the installation's account. */
+  readonly mcp?: FoundryAppMcp<
+    TConfigSchema extends z.ZodType ? z.output<TConfigSchema> : unknown
+  >;
   /** Inbound transmission mechanisms owned by this application. */
   readonly inbound?: ReadonlyArray<AnyFoundryTransmission>;
   /** Outbound transmission mechanisms mounted as tools when installed. */
@@ -253,6 +331,7 @@ export type FoundryAgentApplication<
 > = Readonly<AgentApplicationOptions<TConfigSchema>> & {
   readonly id: string;
   readonly [FOUNDRY_AGENT_APPLICATION_BRAND]: true;
+  readonly restrictions?: AppRestrictions;
 };
 
 export function defineAgentApplication<
@@ -262,6 +341,9 @@ export function defineAgentApplication<
 ): FoundryAgentApplication<TConfigSchema> {
   if (options.id) assertCapabilityId(options.id, "agent application");
   const label = options.id ?? "<application file route>";
+  if (options.mcp && (!options.mcp.entry || !["object", "function"].includes(typeof options.mcp.entry))) {
+    throw new Error(`Application "${label}" declares mcp without an entry.`);
+  }
   const inbound = Object.freeze([...(options.inbound ?? [])]);
   const outbound = Object.freeze([...(options.outbound ?? [])]);
   for (const transmission of inbound) {
@@ -316,6 +398,30 @@ export function defineAgentApplication<
   }, "application", id));
 }
 
+/** Explicit allowlists. Omitted lists grant nothing; nested restrictions intersect. */
+export interface AppRestrictions {
+  readonly tools?: ReadonlyArray<string>;
+  readonly operations?: ReadonlyArray<string>;
+  readonly transmissions?: ReadonlyArray<string>;
+}
+
+/** A restricted view of the same app identity, usable in a catalogue or inheritance. */
+export function restrictApp<T extends FoundryAgentApplication>(app: T, restrictions: AppRestrictions): T {
+  const intersect = (next: ReadonlyArray<string> = [], previous?: ReadonlyArray<string>) =>
+    Object.freeze([...new Set(next)].filter((name) => !previous || previous.includes(name)));
+  const limits: AppRestrictions = Object.freeze({
+    tools: intersect(restrictions.tools, app.restrictions?.tools),
+    operations: intersect(restrictions.operations, app.restrictions?.operations),
+    transmissions: intersect(restrictions.transmissions, app.restrictions?.transmissions),
+  });
+  // Build a fresh object because original definition properties are frozen.
+  const descriptors: Record<string, PropertyDescriptor> = Object.getOwnPropertyDescriptors(app);
+  delete descriptors.restrictions;
+  const result = Object.defineProperties({}, descriptors) as T;
+  Object.defineProperty(result, "restrictions", { enumerable: true, value: limits });
+  return Object.freeze(result);
+}
+
 /** Concise authoring name for an agent-local application definition. */
 export const defineApp = defineAgentApplication;
 export type FoundryApp = FoundryAgentApplication;
@@ -344,6 +450,37 @@ export interface FoundryMcpOptions<
         | McpCatalogueEntryWithoutId
         | Promise<McpCatalogueEntryWithoutId>
         | Effect.Effect<McpCatalogueEntryWithoutId, unknown, never>);
+  /** Before each model request, whether one of this server's tools is offered. */
+  readonly include?: ToolInclude;
+  /** Before each model request, which of this server's tools are offered, decided over the set. */
+  readonly filter?: ToolFilter;
+}
+
+/**
+ * One tool group for every installed MCP server, routing each tool to its
+ * own server's `include` / `filter` by its `<server id>__` name prefix.
+ * Undefined when no server selects. Internal; exported for tests.
+ */
+export function installedMcpGroup(definitions: ReadonlyArray<FoundryMcp>): ToolGroup | undefined {
+  const selecting = definitions.filter((definition) => definition.include || definition.filter);
+  if (selecting.length === 0) return undefined;
+  const serverOf = (name: string) => selecting.find((definition) => name.startsWith(`${definition.id}__`));
+  return {
+    include: (tool, context) => serverOf(tool.name)?.include?.(tool, context) ?? true,
+    async filter(tools, context) {
+      const byServer = new Map<FoundryMcp, Array<(typeof tools)[number]>>();
+      for (const tool of tools) {
+        const server = serverOf(tool.name);
+        if (server?.filter) byServer.set(server, [...byServer.get(server) ?? [], tool]);
+      }
+      const dropped = new Set<string>();
+      await Promise.all([...byServer].map(async ([server, members]) => {
+        const kept = new Set((await applyToolFilter(server.filter!, members, context)).map((tool) => tool.name));
+        for (const member of members) if (!kept.has(member.name)) dropped.add(member.name);
+      }));
+      return tools.filter((tool) => !dropped.has(tool.name));
+    },
+  };
 }
 
 type McpCatalogueEntryWithoutId = McpCatalogueEntry extends infer Entry
@@ -377,9 +514,26 @@ type MemoryAdapterFactory<A> = (
   context: AgentDefinitionSurfaceContext,
 ) => Effect.Effect<A, unknown, never>;
 
-interface MemorySurfaceOptions {
-  readonly access?: "reader" | "curator";
+interface MemorySurfaceSelection {
   readonly tools?: MemoryToolOptions["tools"];
+  /** Before each model request, whether one of the surface's tools is offered. */
+  readonly include?: ToolInclude;
+  /** Before each model request, which of the surface's tools are offered, decided over the set. */
+  readonly filter?: ToolFilter;
+}
+
+interface MemorySurfaceOptions extends MemorySurfaceSelection {
+  readonly access?: "reader" | "curator";
+}
+
+/** glove-memory's options for one surface; undefined when it sets none. */
+function memoryToolOptions(surface: MemorySurfaceSelection): MemoryToolOptions | undefined {
+  if (!surface.tools && !surface.include && !surface.filter) return undefined;
+  return {
+    ...(surface.tools ? { tools: surface.tools } : {}),
+    ...(surface.include ? { include: surface.include } : {}),
+    ...(surface.filter ? { filter: surface.filter } : {}),
+  };
 }
 
 export interface FoundryMemoryProfileOptions<
@@ -395,9 +549,8 @@ export interface FoundryMemoryProfileOptions<
     readonly adapter: MemoryAdapterFactory<ResourceFsAdapter>;
   };
   /** Ambient context remains on the main agent, matching glove-memory. */
-  readonly context?: {
+  readonly context?: MemorySurfaceSelection & {
     readonly adapter: MemoryAdapterFactory<ContextAdapter>;
-    readonly tools?: MemoryToolOptions["tools"];
   };
   /** Escape hatch for subagent-delegated or application-specific composition. */
   readonly mount?: (
@@ -526,9 +679,7 @@ function mountMemory(
   return Effect.gen(function* () {
     if (profile.entity) {
       const adapter = yield* profile.entity.adapter(context);
-      const options = profile.entity.tools
-        ? { tools: profile.entity.tools }
-        : undefined;
+      const options = memoryToolOptions(profile.entity);
       if ((profile.entity.access ?? "reader") === "curator") {
         useMemoryCurator(context.glove, adapter, options);
       } else {
@@ -537,9 +688,7 @@ function mountMemory(
     }
     if (profile.episodic) {
       const adapter = yield* profile.episodic.adapter(context);
-      const options = profile.episodic.tools
-        ? { tools: profile.episodic.tools }
-        : undefined;
+      const options = memoryToolOptions(profile.episodic);
       if ((profile.episodic.access ?? "reader") === "curator") {
         useEpisodicCurator(context.glove, adapter, options);
       } else {
@@ -548,9 +697,7 @@ function mountMemory(
     }
     if (profile.resources) {
       const adapter = yield* profile.resources.adapter(context);
-      const options = profile.resources.tools
-        ? { tools: profile.resources.tools }
-        : undefined;
+      const options = memoryToolOptions(profile.resources);
       if ((profile.resources.access ?? "reader") === "curator") {
         useResourcesCurator(context.glove, adapter, options);
       } else {
@@ -559,11 +706,7 @@ function mountMemory(
     }
     if (profile.context) {
       const adapter = yield* profile.context.adapter(context);
-      useContext(
-        context.glove,
-        adapter,
-        profile.context.tools ? { tools: profile.context.tools } : undefined,
-      );
+      useContext(context.glove, adapter, memoryToolOptions(profile.context));
     }
     if (profile.mount) yield* profile.mount(context);
   });
@@ -635,11 +778,17 @@ export function mountAgentDefinitionMemory(
 }
 
 export interface InstallRegistryOptions {
+  /** Revalidate borrowed installation authority before each tool/session operation. */
+  readonly authorizeInstallation?: (installation: AgentInstallation) => Effect.Effect<void, unknown, never>;
   readonly registry: FoundryCapabilityRegistry;
   readonly installations: ReadonlyArray<AgentInstallation>;
   readonly context: Omit<AgentInstallContext, "installation" | "config">;
   readonly mcpAdapter?: McpAdapterFactory;
   readonly accountSessions?: FoundryAccountSessionAdapter;
+  /** Receives each installed app and its tools. */
+  readonly onApp?: (app: FoundryInstalledApp) => void;
+  /** Receives work to do when the run ends, such as closing app connections. */
+  readonly onCleanup?: (cleanup: () => Promise<void>) => void;
 }
 
 export interface FoundryAccountSessionAdapter {
@@ -656,6 +805,115 @@ export interface FoundryAccountSessionAdapter {
   ): Effect.Effect<A, unknown, never>;
 }
 
+/** A tool name the model and every REPL language accept. */
+function appNamespace(id: string): string {
+  return id.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function mountAppMcp(
+  application: FoundryAgentApplication,
+  context: AgentApplicationInstallContext,
+  options: InstallRegistryOptions,
+  /** Checks the installation still holds before each call, as for the app's own tools. */
+  guard: (tool: GloveFoldArgs<any>) => GloveFoldArgs<any> = (tool) => tool,
+): Effect.Effect<
+  { readonly toolSet: MountedMcpToolSet; readonly readOnly: ReadonlyMap<string, boolean> },
+  unknown,
+  never
+> {
+  return Effect.gen(function* () {
+    const spec = application.mcp!;
+    if (spec.auth && !context.withAccountSession) {
+      throw new Error(
+        `App "${application.id}" connects with an account. Install it with an account and give the agent definition accountSessions.`,
+      );
+    }
+    const source = typeof spec.entry === "function" ? spec.entry(context) : spec.entry;
+    const resolved = Effect.isEffect(source)
+      ? yield* source
+      : source instanceof Promise
+        ? yield* Effect.tryPromise({ try: () => source, catch: (cause) => cause })
+        : source;
+    const entry = identifyMcpEntry(resolved, appNamespace(application.id));
+    const credentials = (): Promise<Record<string, string>> =>
+      Effect.runPromise(context.withAccountSession!(
+        "mcp:connect",
+        (session) => Effect.tryPromise({
+          try: async () => spec.auth!(session, context),
+          catch: (cause) => cause,
+        }),
+      ));
+    const adapter: McpAdapter = {
+      identifier: `foundry-app:${application.id}`,
+      getActive: async () => [entry.id],
+      activate: async () => undefined,
+      deactivate: async () => undefined,
+      ...(spec.auth
+        ? entry.transport?.kind === "stdio"
+          ? { getStdioEnvironment: async () => credentials() }
+          : { getAuthHeaders: async () => credentials() }
+        : {}),
+    };
+    const decisions = new Map<string, { readonly decision: FoundryAppToolDecision; readonly readOnly: boolean }>();
+    const decide = (tool: McpToolDef): boolean => {
+      // A restricted view of the app hides every tool it doesn't list.
+      if (application.restrictions && !application.restrictions.tools?.includes(tool.name)) return false;
+      const described: FoundryAppMcpTool = {
+        name: tool.name,
+        ...(tool.description ? { description: tool.description } : {}),
+        readOnly: tool.annotations?.readOnlyHint === true,
+        destructive: tool.annotations?.destructiveHint === true,
+      };
+      const decision = spec.tools
+        ? spec.tools(described, context)
+        : described.readOnly ? "allow" : "ask";
+      if (decision !== "allow" && decision !== "ask" && decision !== "hide") {
+        throw new Error(
+          `App "${application.id}" returned "${String(decision)}" for tool "${tool.name}". Return "allow", "ask" or "hide".`,
+        );
+      }
+      decisions.set(`${entry.id}__${tool.name}`, { decision, readOnly: described.readOnly });
+      return decision !== "hide";
+    };
+    const toolSet = yield* Effect.tryPromise({
+      try: async () => {
+        const connection = await connectMcpEntry({
+          adapter,
+          entry,
+          clientInfo: { name: `glove-foundry:${application.id}`, version: "1" },
+          filterTools: decide,
+        });
+        try {
+          return await mountMcpToolSet({
+            glove: options.context.glove,
+            connection,
+            entry,
+            ...(spec.include || spec.filter ? { group: { include: spec.include, filter: spec.filter } } : {}),
+            // Foundry's agents run in server mode, where bridged MCP tools would
+            // never ask. The app's decision sets the approval instead.
+            wrapTool: (tool) => {
+              const decided = decisions.get(tool.name);
+              return guard(decided ? { ...tool, requiresPermission: decided.decision === "ask" } : tool);
+            },
+          });
+        } catch (cause) {
+          await connection.close().catch(() => undefined);
+          throw cause;
+        }
+      },
+      catch: (cause) => cause,
+    });
+    options.onCleanup?.(() => toolSet.dispose());
+    options.context.emit({
+      type: "foundry.application.mcp.mounted",
+      data: { id: application.id, tools: toolSet.toolNames },
+    });
+    const readOnly = new Map<string, boolean>();
+    for (const [name, decided] of decisions) readOnly.set(name, decided.readOnly);
+    return { toolSet, readOnly };
+  });
+}
+
 /** Install only explicitly selected capabilities onto a running Glove. */
 export function installRegistry(
   options: InstallRegistryOptions,
@@ -670,6 +928,9 @@ export function installRegistry(
     const seen = new Set<string>();
     const installedMcp: FoundryResolvedMcp[] = [];
     const installed: AgentInstallation[] = [];
+    const guardedTool = (tool: GloveFoldArgs<any>, installation: AgentInstallation): GloveFoldArgs<any> => options.authorizeInstallation
+      ? { ...tool, do: async (...args) => { await Effect.runPromise(options.authorizeInstallation!(installation)); return tool.do(...args); } }
+      : tool;
 
     for (const installation of options.installations) {
       assertCapabilityId(installation.id, installation.kind);
@@ -711,13 +972,13 @@ export function installRegistry(
               ...(options.accountSessions
                 ? {
                     withAccountSession: <A>(operation: string, use: (session: unknown) => Effect.Effect<A, unknown, never>) =>
-                      options.accountSessions!.withSession({
+                      Effect.zipRight(options.authorizeInstallation?.(installation) ?? Effect.void, Effect.suspend(() => options.accountSessions!.withSession({
                         accountId: installation.accountId!,
                         operation,
                         agentId: options.context.agentId,
                         conversationId: options.context.conversationId,
                         workspaceId: options.context.workspaceId,
-                      }, use),
+                      }, use))),
                   }
                 : {}),
             }
@@ -727,14 +988,39 @@ export function installRegistry(
       if (installation.kind === "tool") {
         const shared = definition as FoundrySharedTool<any>;
         const tool = shared.tool ?? (yield* shared.create(context));
-        options.context.glove.fold(tool);
+        options.context.glove.fold(guardedTool(tool, installation));
       } else if (installation.kind === "application") {
         const { glove: _glove, store: _store, ...headlessContext } = context;
         const application = definition as FoundryAgentApplication;
+        const restrictedContext = application.restrictions && headlessContext.withAccountSession
+          ? { ...headlessContext, withAccountSession: <A>(operation: string, use: (session: unknown) => Effect.Effect<A, unknown, never>) =>
+              application.restrictions!.operations?.includes(operation)
+                ? headlessContext.withAccountSession!(operation, use)
+                : Effect.fail(new Error(`Application "${application.id}" does not permit operation "${operation}".`)) }
+          : headlessContext;
         const contribution = application.install
-          ? yield* application.install(headlessContext)
+          ? yield* application.install(restrictedContext)
           : undefined;
-        for (const tool of contribution?.tools ?? []) options.context.glove.fold(tool);
+        // A restricted view of an app keeps only the tools it lists (restrictApp).
+        const ownTools = (contribution?.tools ?? []).filter((tool) => !application.restrictions || application.restrictions.tools?.includes(tool.name));
+        for (const tool of ownTools) options.context.glove.fold(guardedTool(tool, installation));
+        const mounted = application.mcp
+          ? yield* mountAppMcp(application, restrictedContext, options, (tool) => guardedTool(tool, installation))
+          : undefined;
+        options.onApp?.(Object.freeze({
+          id: application.id,
+          description: application.description,
+          ...(installation.accountId ? { accountId: installation.accountId } : {}),
+          get tools() {
+            return [
+              ...ownTools.map((tool) => ({ name: tool.name })),
+              ...(mounted?.toolSet.toolNames ?? []).map((name) => ({
+                name,
+                readOnly: mounted?.readOnly.get(name) ?? true,
+              })),
+            ];
+          },
+        }));
       } else {
         const mcpDefinition = definition as FoundryMcp;
         const headlessContext: AgentApplicationInstallContext = (() => {
@@ -796,6 +1082,7 @@ export function installRegistry(
             adapter: scopedAdapter,
             entries: installedMcp.map(({ entry }) => entry),
             ambiguityPolicy: { type: "auto-pick-best" },
+            ...installedMcpGroup(installedMcp.map(({ definition }) => definition)),
           }),
         catch: (cause) => cause,
       });

@@ -5,10 +5,53 @@
 // `/llms-full.txt` is the hand-written condensed reference: enough for a model
 // to write correct Glove code without fetching anything else.
 
+import { posts } from "./blog";
 import { docsSections } from "./docs-nav";
+import { foundrySections } from "./foundry-nav";
 import { FOUNDRY_LLMS_FULL } from "./foundry-llms";
+import { absolute, layers, partsOf, primitivesOf } from "./primitives";
 
 export const SITE_URL = "https://glove.dterminal.net";
+
+/**
+ * The three layers and sixteen parts, then every primitive as
+ * "about to build X → use Y", from lib/primitives.ts. Shared by /llms.txt and
+ * /llms-full.txt so a model reads the same map a person sees at /docs/primitives.
+ */
+export function primitivesMarkdown(heading = "##"): string {
+  const out: string[] = [];
+  out.push(`${heading} The model: three layers, sixteen parts`);
+  out.push("");
+  out.push(
+    "Every agent harness (coding agent, personal assistant, support desk, voice agent, research tool) " +
+      "answers the same questions. Glove has a primitive for each; Glove Foundry adds the system layer; " +
+      "Kuiper adds production. Before writing infrastructure for an agent, find the part it belongs to " +
+      "and use the primitive below.",
+  );
+  out.push("");
+  for (const layer of layers) {
+    const names = partsOf(layer.id).map((part) => `${part.name} (${part.question})`).join("; ");
+    out.push(`- **${layer.name}: ${layer.owner}.** ${layer.claim} Parts: ${names}.`);
+  }
+  out.push("");
+  out.push(`${heading} Before you build it, use the primitive`);
+  out.push("");
+  out.push("Format: instead of building X → use this primitive (package): smallest call. What you get. Docs link.");
+  for (const layer of layers) {
+    for (const part of partsOf(layer.id)) {
+      out.push("");
+      out.push(`${heading}# ${part.name} (${layer.owner}): ${part.question}`);
+      out.push("");
+      for (const primitive of primitivesOf(part.id)) {
+        out.push(
+          `- Instead of ${primitive.insteadOf} → **${primitive.name}** (${primitive.pkg}): ` +
+            `\`${primitive.api}\`. ${primitive.gives} ${absolute(primitive.href, SITE_URL)}`,
+        );
+      }
+    }
+  }
+  return out.join("\n");
+}
 
 /** llms.txt — the index, per the llmstxt.org convention. */
 export function buildLlmsTxt(): string {
@@ -17,29 +60,63 @@ export function buildLlmsTxt(): string {
   out.push("# Glove");
   out.push("");
   out.push(
-    "> Glove is an open-source TypeScript framework for AI-powered applications. " +
-      "You define capabilities as tools; an agent decides when to call them. " +
-      "Beyond the agent loop it ships a display stack (tools render UI mid-conversation), " +
-      "a persistent inbox, a memory layer, sandboxes the model can compute in, " +
-      "a mesh for agents to coordinate over, voice (cascade and realtime speech-to-speech), " +
-      "MCP integration, container packaging, and Glove Foundry: a file-routed application " +
-      "framework for complete, observable agent systems.",
+    "> Glove is an open-source TypeScript stack of primitives for building agent harnesses: coding agents, " +
+      "personal assistants, support desks, voice agents, research tools and multi-agent workforces. " +
+      "glove-core is the harness itself (the agent loop, Zod-validated tools, runtime context, stores, a display " +
+      "stack that renders UI and waits for people, model adapters for every major provider). Capability packages " +
+      "add memory, forms, goals, facts, working environments, JS/Python/Lisp REPLs, browsers and sandboxes, MCP, " +
+      "voice, realtime speech, image and video workflows, classifiers and agent mesh. Glove Foundry (glove-foundry) " +
+      "turns harnesses into a running system: file-routed definitions, persisted instances and conversations, " +
+      "schedules and sleep, inbound channels, approvals, a typed client, REST and OpenAI-compatible APIs and an " +
+      "inspector. Kuiper (https://kuiper.sh) deploys a Foundry folder to production with no Dockerfile.",
   );
   out.push("");
   out.push(
-    "Packages are independent: install the runtime plus only what you need. " +
-      "Everything is TypeScript + ESM, tool inputs are Zod schemas, and every layer " +
-      "(model, store, display, subscriber, voice) is an adapter interface you can replace.",
+    "Most of what an agent needs already exists as a primitive. Read the map below before writing a job queue, " +
+      "an approvals table, a conversations table, a summariser, a webhook dispatcher, browser click tools or a " +
+      "pause-and-ask-the-user protocol: each one is already built.",
   );
   out.push("");
-  out.push("Goals are exported by glove-memory/goals (glove-memory 1.2.0+), not a standalone glove-goals package. Shared evidence is glove-facts (0.1.0+). Supplying a dedicated Glove preparation agent enables traced preparation for goals and forms.");
+  out.push("## Start here");
   out.push("");
-  out.push("With glove-core 4.0+, goals, forms, and pinned context use live runtime snapshots at the model-input tail, preserving system instructions and saved history. Runnable proxies forward addContextProvider and getRuntimeContext.");
-  out.push("Forms support opt-in skippable: true and runner.skip(field, reason), exposed as glove_form_revise action=skip. Skips resolve fields without values; onSkip handles side effects. See /docs/forms#skipping and /llms-full.txt.");
-  out.push("- Workflow agent skill: https://github.com/porkytheblack/glove/blob/main/.claude/skills/glove/workflows.md");
+  out.push(`- [First principles](${SITE_URL}/docs/first-principles): the parts every harness is made of, how they connect, and the rules Glove's primitives follow.`);
+  out.push(`- [Primitives map](${SITE_URL}/docs/primitives): every primitive, grouped by part, with what it replaces.`);
+  out.push(`- [Build it up](${SITE_URL}/docs/build/loop): eight steps from one tool to a deployed Foundry system on Kuiper.`);
+  out.push(`- [Harness blueprints](${SITE_URL}/docs/harnesses): coding, personal, support, voice, research and multi-agent harnesses as bills of primitives.`);
+  out.push(`- [Realtime agents](${SITE_URL}/docs/realtime): start new realtime voice or multimodal agents with glove-realtime (OpenAI Realtime, Gemini Live, GPT-Live, ElevenLabs Realtime); includes goal-driven sales discovery, spontaneous events and GPT-Live host integration.`);
+  out.push(`- [Foundry tutorial](${SITE_URL}/foundry/docs/tutorial): a complete multi-tenant support agent, step by step.`);
+  out.push(`- [Deploy on Kuiper](${SITE_URL}/foundry/docs/kuiper): state on /data, an authorizer, the model gateway, email, browsers and sandboxes.`);
+  out.push(`- [Glove full reference](${SITE_URL}/llms-full.txt), [Foundry index](${SITE_URL}/foundry/llms.txt) and [Foundry full reference](${SITE_URL}/foundry/llms-full.txt)`);
+  out.push("- [Kuiper for models](https://kuiper.sh/llms.txt): deploying and operating what you build.");
+  out.push("- Agent skills for coding agents (glove, glove-foundry, kuiper): `npx skills add porkytheblack/glove`, or https://github.com/porkytheblack/glove/tree/main/.claude/skills");
   out.push("- Repository: https://github.com/porkytheblack/glove");
-  out.push(`- Full condensed reference: ${SITE_URL}/llms-full.txt`);
-  out.push(`- Foundry agent-system reference: ${SITE_URL}/foundry/llms-full.txt`);
+  out.push("");
+  out.push(primitivesMarkdown());
+  out.push("");
+  out.push("## Key facts");
+  out.push("");
+  for (const fact of [
+    "Everything is TypeScript + ESM. Tool inputs are Zod schemas. Every layer (model, store, display, subscriber, voice) is an adapter interface.",
+    "Packages are independent: install glove-core plus only what you need. Foundry is optional and builds on the same agents and tools.",
+    "In Foundry, composeAgent(...) only makes shared tools, apps and MCP servers available; an instance must install() them before they mount. Always-on tools go in defineAgent's tools field.",
+    "Foundry's /v1/chat/completions and /v1/responses accept an agent instance id (or a definition route with exactly one instance) as `model`; reuse `user`, `conversation_id` or the x-foundry-conversation-id header to continue a conversation.",
+    "Each Foundry run executes in its own process: a store that returns a plain MemoryStore forgets earlier turns. Give agents a durable store (the starter templates ship lib/file-store.ts) — see /foundry/docs/persistence.",
+    "Dynamic goals are exported by glove-memory/goals (glove-memory 1.2.0+); there is no glove-goals package. Shared evidence is glove-facts (0.1.0+).",
+    "Runtime context defaults to transient iteration snapshots. Since glove-core 4.4, delivery can be iteration, request (frozen per request), or history (changed text saved before the next request). useGoalRunner accepts delivery; history-delivered goal progress is carried immediately by tool results and saved as a new snapshot at the next request boundary. Runnable proxies forward addContextProvider including its options, getRuntimeContext, emitEvent and notifyUserActivity.",
+    "Use glove-realtime for new realtime agents, including voice-only agents with goals and spontaneous events. glove-voice-s2s remains the independent compatibility runtime for existing avatar, LiveKit and Foundry voiceCall integrations; it is not a layer beneath glove-realtime. Same-named provider adapters are not interchangeable.",
+    "Forms support opt-in skippable: true and runner.skip(field, reason), exposed as glove_form_revise action=skip.",
+    "Forms do not settle goals: call goals.update from a form step or checkpoint executor. record_fact only records unverified text; actions and outcomes need verified evidence recorded by host code.",
+    "GloveVoice speaks every text_delta sentence by sentence; <speech> tag filtering is an example-level parser (examples/layered-voice speech-parser.ts), not a glove-voice option. Layered voice puts a fast front model on every turn and delegates tool work to a heavy worker over glove-mesh.",
+    "glove-execution mounts browser scripts (execute_browser) and persistent sandboxes (execute_sandbox) onto existing agents without replacing their model. Station 3 is the first backend; Foundry can host providers via stationDaemon from glove-foundry/station.",
+    "glove-classifier adds structured-decision models (TypeSafe's Jev, open System One models, zero-shot scorers). Jev is not a chat model; never pass it to createAdapter.",
+    "glove-core ships a vercel provider (Vercel AI Gateway) that reads AI_GATEWAY_API_KEY, falling back to VERCEL_OIDC_TOKEN.",
+    "Live state belongs in glove.addContextProvider(() => text): default iteration snapshots are transient; choose request or history delivery explicitly when needed. Do not rebuild the system prompt each turn.",
+    "Capability packages mount onto an existing agent (mountX(glove, …) / useX(glove, …)) and never replace its model or loop, so they compose.",
+    "A subagent is a tool: glove.defineSubAgent({ name, description, factory }) registers glove_invoke_subagent. In Foundry, use defineSubagent, calls or glove_foundry_spawn.",
+    "On Kuiper: point FileFoundryDataAdapter, transcripts and SQLite memory at /data; define requestAuthorization (Foundry refuses a public bind without it); call models with createAdapter({ provider, model, ...kuiper.models.glove(provider) }) from @kuiper-sh/sdk. A unit with a disk runs one copy, so schedules fire once.",
+  ]) {
+    out.push(`- ${fact}`);
+  }
   out.push("");
 
   for (const section of docsSections) {
@@ -57,19 +134,39 @@ export function buildLlmsTxt(): string {
     out.push("");
   }
 
+  out.push("## Glove Foundry handbook");
+  out.push("");
+  for (const section of foundrySections) {
+    for (const item of section.items) {
+      out.push(`- [${item.label}](${SITE_URL}${item.href}): ${item.summary}`);
+    }
+  }
+  out.push("");
+
+  out.push("## Blog");
+  out.push("");
+  for (const post of [...posts].sort((a, b) => b.date.localeCompare(a.date))) {
+    out.push(`- [${post.title}](${SITE_URL}/blog/${post.slug}): ${post.summary}`);
+  }
+  out.push("");
+
   return out.join("\n");
 }
 
 /** llms-full.txt — the condensed reference a coding model can work from. */
 const CORE_LLMS_FULL = `# Glove — condensed reference for language models
 
-Glove is an open-source TypeScript framework for building applications driven by
-an AI agent. You define capabilities as **tools**; the agent decides which to
-call and in what order. Docs: ${SITE_URL}. Source:
-https://github.com/porkytheblack/glove.
+Glove is an open-source TypeScript stack of primitives for building agent
+harnesses: coding agents, personal assistants, support desks, voice agents and
+more. You define capabilities as **tools**; the agent decides which to call and
+in what order; Glove supplies everything around that loop. Docs: ${SITE_URL}.
+Source: https://github.com/porkytheblack/glove.
 
 This file is the whole framework in one place. Everything is TypeScript + ESM.
-Tool input schemas are Zod schemas.
+Tool input schemas are Zod schemas. It opens with the primitives map, so check
+it before writing infrastructure an agent needs: it probably exists.
+
+${"$"}{PRIMITIVES}
 
 ## 1. Mental model
 
@@ -99,13 +196,13 @@ pnpm add glove-core zod
 ## 3. Server-side agent (glove-core)
 
 \`\`\`ts
-import { Glove, MemoryStore, Displaymanager, createAdapter } from "glove-core";
+import { Glove, MemoryStore, DisplayManager, createAdapter } from "glove-core";
 import { z } from "zod";
 
 const agent = new Glove({
   store: new MemoryStore("session-1"),
   model: createAdapter({ provider: "anthropic", model: "claude-sonnet-4-20250514", stream: true }),
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: { compaction_instructions: "Summarize the conversation so far." },
 })
@@ -133,6 +230,59 @@ agent.addSubscriber({
   },
 });
 \`\`\`
+
+### Per-request control
+
+Before every model request (between tool steps too) Glove asks your functions
+which model, which compaction limits and which tools. Nothing is rebuilt.
+
+\`\`\`ts
+const agent = new Glove({
+  model: () => (user.stage === "power" ? strong : fast),       // sync; called per request
+  compaction_config: () => ({ compaction_instructions, compaction_context_limit: budget[user.plan] }),
+  systemPrompt,                                                 // displayManager is optional
+})
+  .fold({ ...exportCsv, include: (tool, { messages }) => user.plan !== "free" }) // one tool
+  .fold({ ...connectGmail, group: connectors })   // ToolGroup { include?, filter? }: a set, decided together
+  .filterTools((tools, ctx) => (user.stage === "onboarding" ? tools.filter(isOnboarding) : tools)) // everything, last
+  .build();
+\`\`\`
+
+- Order: each tool's \`include\`, then its group's \`include\` and \`filter\`, then \`filterTools\` in order added. ctx = { messages, tools, signal }. Filters only narrow; matched by name. A tool left out is refused if called. \`do\` gets ctx as its 5th argument.
+- Mounters (\`mountMcp\`, glove-memory \`use*\`, \`useFacts\` 4th arg, \`mountMesh\`, \`mountWorkingEnvironment\`, \`mountDatabase\`, \`mountClassifier\`, \`mountImage\`, \`mountVideo\`, goal/form runners) take \`include\` / \`filter\` as one group.
+- REPL mounts (\`mountJs\` / \`mountPy\` / \`mountLisp\`, browser/sandbox scripts) apply \`include(fn, ctx)\` / \`filter(fns, ctx)\` to the FUNCTIONS in scope per request; a scoped mount refuses \`discovery: "full"\`.
+- \`glove.selectTools(tools, ctx)\` runs the same selection over any list.
+- Adapters are primed with the system prompt before every request, so Gloves can share one adapter. Custom adapters: read the prompt before the first \`await\` in \`prompt()\`.
+- Stage-specific instructions: a runtime context provider, not a rebuilt system prompt.
+- Foundry: resolvers run per run; resolve \`model\` / \`maxTurns\` / \`compactionLimit\` / \`compactionInstructions\` to a function for per request. Definition \`filterTools(tools, ctx, run)\`. Programmatic REPL tools follow the agent's selection.
+
+Docs: ${SITE_URL}/docs/per-request
+
+### Deferred tools
+
+\`deferred: true\` on a tool (\`fold\`, \`defineTool\`, \`ToolConfig\`) runs its \`do\` after the reply instead of when the model calls it. For effects that must come last: end a call, hand off, sign out, shut down. Not for tools whose result the model needs to answer.
+
+\`\`\`ts
+agent.fold({
+  name: "end_call",
+  description: "End the call. Call it, then say goodbye: it runs after your reply.",
+  inputSchema: z.object({ reason: z.string() }),
+  deferred: true,
+  async do({ reason }) { await room.disconnect(reason); return { status: "success", data: "The call ended." }; },
+});
+\`\`\`
+
+- \`RealtimeAgent\` does not check \`requiresPermission\` for any tool (it runs tools directly): keep gated tools out with \`excludeTools\`, or use \`RealtimeSession\`. A deferred tool that calls \`voice.stop()\` in \`GloveVoice\` should also set \`unAbortable: true\`, or its own result is recorded as aborted.
+- At call time: permission and input are checked; the call is queued and answered with "Queued: end_call runs once this turn ends…" (a \`ToolResult\` with \`deferred: true\`). The loop carries on.
+- At turn end: queued calls run in call order, after the final reply, before \`turn_end\` and before \`processRequest\` resolves. Permission is not asked again. A failing call does not fail the turn.
+- The outcome is saved as a \`framework_context: "deferred_tools"\` message (\`<deferred_tool_results>\` text for the model, \`deferred_tool_results: ToolResult[]\` for hosts); \`isDeferredToolResultsMessage(message)\` recognises it.
+- Aborted or failed turn: queued calls are dropped and recorded as \`aborted\`. A suspended turn keeps them for \`resumeToolCalls\`.
+- \`agent.addDeferredToolGate?.(async (signal) => …)\` holds queued calls until the host says the reply was delivered (stream flushed, speech played). Returns a remover.
+- Voice: \`GloveVoice\` waits for playback (its own gate); \`RealtimeSession\` (glove-realtime) runs the call when the reply to the acknowledgement is over; \`RealtimeAgent\` (glove-voice-s2s) when the speech after the acknowledgement stops, or after \`deferredToolReplyMs\` (5000). A barge-in drops the call in all three.
+- Not a scheduler: the queue is in memory for one turn, with no persistence and nothing that runs a lost call after a restart (within the turn, a queued call that throws is still retried up to \`maxRetries\`). For work at a time ("tomorrow at 9", "in 30 days") or work that must survive a restart, use an ordinary tool that adds to a scheduler; Foundry agents have \`glove_foundry_schedule\` and \`glove_foundry_sleep\` built in.
+- Events: \`tool_use_deferred\` when queued; \`tool_use_start\` + \`tool_use_result\` when it runs (one result per call id).
+
+Docs: ${SITE_URL}/docs/deferred-tools
 
 ## 4. Full-stack (glove-next + glove-react)
 
@@ -200,6 +350,7 @@ async do(input, display) {
 | openai | OPENAI_API_KEY | gpt-4.1 |
 | anthropic | ANTHROPIC_API_KEY | claude-sonnet-4-20250514 |
 | openrouter | OPENROUTER_API_KEY | anthropic/claude-sonnet-4 |
+| vercel | AI_GATEWAY_API_KEY (or VERCEL_OIDC_TOKEN) | anthropic/claude-sonnet-4 |
 | gemini | GEMINI_API_KEY | gemini-2.5-flash |
 | minimax | MINIMAX_API_KEY | MiniMax-M2.5 |
 | kimi | MOONSHOT_API_KEY | kimi-k2.5 |
@@ -219,15 +370,18 @@ provider prompt caching. Cache usage is reported on every response as
 | package | purpose |
 | --- | --- |
 | glove-core | runtime: agent loop, tools, models, display manager, stores, hooks/skills/subagents |
+| glove-execution | portable browser/sandbox mounts; Station backends in glove-execution/station; model stays on the agent |
 | glove-foundry | file-routed application framework: definitions, instances, apps, transmissions, playbooks, schedules, conversations, runtime and inspector |
 | glove-react | GloveClient, GloveProvider, useGlove, <Render>, defineTool, createRemoteStore |
 | glove-next | createChatHandler — SSE streaming route handler |
 | glove-voice | cascade voice: VAD → STT → agent → TTS, barge-in, push-to-talk |
 | glove-voice-native | React Native / Expo mic capture, PCM playback, Silero VAD |
-| glove-voice-s2s | run an agent on realtime speech-to-speech models (OpenAI Realtime, Gemini Live, GPT-Live) |
+| glove-realtime | new realtime voice and multimodal agents: provider-owned sessions with Glove tools, goals, runtime context, events and persistence |
+| glove-voice-s2s | compatibility voice runtime used by existing avatar, LiveKit and Foundry voiceCall integrations |
 | glove-voice-avatar | live avatars over the S2S audio (Tavus echo, Anam passthrough) |
 | glove-voice-livekit | LiveKit room transport + LiveKit-native avatars |
 | glove-memory | entity graph, episodic timeline, resource filesystem, standing context, forms, dynamic goals (glove-memory/goals; no separate glove-goals package) |
+| glove-classifier | classifier models (TypeSafe Jev, LLM-backed, cascades): typed noul/choice/score answers, agent tools, REPL/env/browser/Foundry integrations |
 | glove-facts | scoped evidence, revisions and reusable links; preparation through a supplied Glove agent |
 | glove-scratchpad | expose tools as a relational database driven by one execute_sql tool |
 | glove-sql | zero-dependency Postgres-subset SQL engine (scratchpad's default backend) |
@@ -243,7 +397,6 @@ provider prompt caching. Cache usage is reported on every response as
 | glove-mesh | direct/broadcast/ack messaging between agents |
 | glove-continuum-signal | subprocess runtime: triggered (cold) and concurrent (warm) agents |
 | glove-mcp | bridge Model Context Protocol servers in as tools |
-| glovebox-core / -kit / -client | DEPRECATED legacy container service; use glove-foundry for new runtimes |
 | glove-sqlite | DEPRECATED SQLite store; bring your own StoreAdapter instead |
 
 ## 8. Capability packages — minimal correct usage
@@ -436,14 +589,25 @@ InMemoryGoalAdapter is process-local; production supplies durable storage.
 
 Tools: glove_goal_status, glove_goal_start, glove_goal_update, glove_goal_revise,
 glove_goal_history. tools allow/deny only narrows model access, not the host API.
-Goals, forms, and context append transient user-role snapshots at the model-input
+By default, goals, forms, and context append transient user-role snapshots at the model-input
 tail before each iteration, including after tools, without rewriting the system
 prompt or saved history. External writes appear next iteration. refresh() runs
 preparation, transition recovery, and host configuration. injectStatus:false
 permits a custom renderer. Requires glove-core >=4.0.0; runnable proxies forward
 addContextProvider and getRuntimeContext. Subscribers receive runtime_context
-snapshots. Message.framework_context marks runtime/inbox provenance without a new
-provider role. These entries and skill/compaction markers do not count as real
+snapshots. Context providers accept text or native ContentPart[]; media is transient
+and runtime_context telemetry replaces media payloads with placeholders.
+glove-core >=4.4: addContextProvider(provider, { delivery, key }) with delivery
+"iteration" (default, every model call, tail), "request" (once per request, frozen
+before its message) or "history" (saved before the request's message when changed,
+wrapped <context key="...">, text only; key required). Goals render as escaped
+<goals> XML; useGoalRunner/useFormRunner/useContext accept delivery. emitEvent({ id,
+source, content, whenIdle? }) delivers third-party events: mid-loop they join at the
+next tool-step boundary; idle, the policy wakes the agent or defers to the next
+request (notifyUserActivity marks the user present). Events render as escaped
+<events><event> XML and are saved once. Turns run one at a time.
+Message.framework_context marks runtime/inbox/event provenance without a new
+provider role; Message.transient marks model-only input. These entries and skill/compaction markers do not count as real
 user turns for tool-result summarization. Inbox reminders follow complete tool
 results; adjacent-user merging preserves structured media. Realtime voice
 refreshes silently at start and after tools; call
@@ -497,7 +661,7 @@ No additional user-facing conversation turn is required. Capture alone does not
 fan out reconciliation. Starts, relevant commits, mounted turns, or an explicit
 runner.prepare() trigger preparation; status/inspect reads do not.
 Updating npm packages does not refresh installed coding-agent skills; reinstall
-the skill to pick up its workflows.md reference.
+the skill to pick up its references/memory-and-workflows.md file.
 Disabled skips automatic inference/claims/prefill without removing captured facts,
 accepted links, answers or goal progress. Use runner.prepare() to reconcile now.
 
@@ -730,6 +894,37 @@ const guarded = guardEffectFns(catalog, DEFAULT_EGRESS_POLICY, onBlock);
 Programs must end in a bounded decision; a per-session min-entropy bit budget
 caps cumulative disclosure.
 
+### glove-classifier — structured-decision models
+
+A classifier model does not generate text. It judges a state against typed questions:
+noul (yes/no → { noul: p }), choice (label → { choice, confidence, probabilities }),
+score (ordered rubric → { score, confidence, probabilities }). Adapter contract:
+ClassifierAdapter.classify({ state, questions }, { signal }) → { model, answers, usage }.
+
+import { jev, llmClassifier, cascade, noul, choice, score, gate } from "glove-classifier";
+jev() / typesafe(): TypeSafe System One. Reads TYPESAFE_API_KEY, defaults to model jev-latest,
+retries 408/429/5xx. Open models on the same /v1/systemone API: kev() (127.0.0.1:8009), laya()
+(127.0.0.1:8000), von() (localhost:8000), rizzo() (127.0.0.1:8017) and decider() (127.0.0.1:8000). Each reads
+<NAME>_BASE_URL and <NAME>_API_KEY. systemOne({ baseURL, model, apiKey? }) covers any other compatible
+server. Zero-shot label scorers: huggingfaceZeroShot({ model }) (HF_TOKEN), gliclass({ baseURL }),
+labelScorer({ name, score }). llmClassifier({ model }) lets any ModelAdapter answer the same questions.
+cascade({ primary, fallback, threshold }) re-asks low-confidence answers. gate(answer, { act, review }) returns "act" | "review" | "escalate".
+
+Agents:
+- mountClassifier(glove, { classifier, classifiers?, presets?, sources?, prefix?, concurrency?, resultLimit? })
+  folds glove_classify, glove_classify_batch, glove_classify_source (host data the agent never reads;
+  only ids/labels/answers return) and glove_classify_catalog. It returns { addPreset, addSource, removePreset, removeSource, usage }.
+- where: { question, choice?, min?, max? }. noul matches when p ≥ min (default 0.5), choice when the label is chosen, score when within min/max.
+
+Code:
+- REPL: session.registerAll(classifierFns(jev())) exposes classifier.classify / many / is / pick / rate.
+  many({ items, questions, where }) runs a whole batch in parallel in one call.
+- Working environment: classifierEnv(jev()) from "glove-classifier/env" gives import { many } from 'env:classifier'.
+- Browser: withClassifier(browserAdapter, { classifier }) adds browser.judge({ sessionId, questions }).
+- Foundry: from "glove-classifier/foundry": classifierPredicate({ classifier, questions, where, state })
+  goes into defineTransmissionPredicate, and classifyInbound({ classifier, question, events, fallback, minConfidence })
+  is used as inbound.classify.
+
 ### glove-image
 
 \`\`\`ts
@@ -860,15 +1055,32 @@ const voice = useGloveVoice({ runnable, voice: { stt, createTTS } });
 // voice.mode: "idle" | "listening" | "thinking" | "speaking"
 \`\`\`
 
-Two turn modes: VAD (hands-free with barge-in) and Manual (push-to-talk). In VAD
-mode mic audio is speech-gated — it only reaches the STT provider once the VAD
-confirms speech, so background noise is never transcribed. Tokens are minted
+Three turn modes: VAD (hands-free with barge-in), Manual (push-to-talk) and STT
+(the STT provider ends turns, e.g. Scribe v3 Live with commitStrategy
+"turn_prediction"; the VAD only gates audio and handles barge-in). In VAD and STT
+modes mic audio is speech-gated — it only reaches the STT provider once the VAD
+confirms speech, so noise between utterances is not sent for transcription.
+Tokens are minted
 server-side; API keys never reach the browser.
+
+\`ElevenLabsSTTAdapter\` defaults to Scribe v3 Live (\`scribe_v3_live\`): options
+include \`commitStrategy\` ("manual" | "vad" | "turn_prediction"), \`diarize\`
+(GloveVoice then tells the agent who said what: \`[Speaker A] ...\` lines from the
+second speaker on, with \`voice.speakers\`, \`voice.dominantSpeaker()\` and
+\`voice.nameSpeaker()\`), \`multilangMode\` and \`keyterms\`. Custom engines
+that commit turns themselves use a \`TurnDetectorAdapter\`
+(\`HeuristicTurnDetector\`, \`RemoteTurnDetector\` + \`LiveKitEouScorer\`, or
+\`ProviderTurnDetector\`, which adds Scribe's turn probability while commits stay
+manual); GloveVoice uses \`turnMode: "stt"\` instead. Batch transcription of
+recordings: \`transcribeWithElevenLabs\` from \`glove-voice/server\`.
 
 React Native / Expo: \`withNativeAudio({ stt, createTTS, vad })\` from
 \`glove-voice-native\`, with \`SileroVADNativeAdapter\` for on-device VAD.
 
-Realtime speech-to-speech (\`glove-voice-s2s\`):
+Compatibility speech-to-speech runtime (\`glove-voice-s2s\`): existing avatar,
+LiveKit and Foundry voiceCall integrations use this package. For new realtime
+agents, including voice-only agents, use \`glove-realtime\` below. These are
+independent runtimes; same-named adapters are not interchangeable.
 
 \`\`\`ts
 import { RealtimeAgent, createS2SAdapter, s2sDrivenModel } from "glove-voice-s2s";
@@ -908,37 +1120,104 @@ Avatars: \`attachAvatar(rt, avatar)\` with \`TavusEchoAdapter\` or
 set \`publishAgentAudio: false\` and \`{ agentAudio: false }\` so the voice is not
 published twice.
 
-## 10. Legacy deployment (Glovebox — deprecated)
-
-Glovebox is retained for existing deployments. Build new agent runtimes,
-working environments, and deployment systems with Glove Foundry.
+Realtime multimodal agents (\`glove-realtime\`): the adapter owns the provider's
+half (tool registration, synthetic prompts, compaction, modalities) and
+\`RealtimeSession\` owns Glove's half. Tool calls run through the Executor,
+\`requiresPermission\` is enforced (\`permissions\`: "display" | "deny" | "allow" |
+function; "deny" by default in serverMode), turns and tool call/result pairs are
+written to the store, fresh sessions are seeded from it, runtime context and the
+inbox are injected, and session subscribers get the usual SubscriberEvents.
+Providers: "openai" (audio/text/image in; compacts in place), "gemini"
+(audio/text/image/video in; resumption handles, goAway, reconnect to change
+tools), "openai-live" (audio/text input, audio output, provider-managed context), "elevenlabs"
+(ElevenLabs Realtime, eleven_realtime_v1_mini / _max: OpenAI's Realtime protocol, audio/text in,
+audio out, 24 kHz; the API key mints a client secret per session; sessions end after
+maxDurationSeconds, default 600, and reconnect from the store; item editing is off unless
+conversationEditing is set). Goals and forms
+register per-turn preparation with \`addTurnPreparer\`; the session runs
+\`agent.prepareTurn()\` before opening and at each user turn, and forwards its
+events to the agent's own subscribers via \`notifySubscribers\`. Context
+follows each provider's delivery ("request" read per user turn, "history"
+saved to the store when it changes). The session holds the agent's turn queue
+(\`holdTurns\`), so \`emitEvent\` events (Foundry delegation updates) join the
+call at the next turn, tool result or pause instead of waking the text model.
 
 \`\`\`ts
-import { glovebox, rule, composite } from "glovebox-core";
-import { agent } from "./my-agent";
+import { RealtimeSession, realtimeModel } from "glove-realtime";
+// agent built with model: realtimeModel({ provider: "gemini" })
+const session = new RealtimeSession({ agent, compaction: { contextLimit: 24_000 } });
+session.on("audio", (pcm, format) => play(pcm, format.sampleRate));
+await session.start();
+session.sendAudio(pcm);
+session.sendVideoFrame(jpeg);
+\`\`\`
+See /docs/realtime.
 
-export default glovebox.wrap(agent, {
-  base: "glovebox/media",                  // base | media | docs | python | browser
-  packages: { apt: ["ffmpeg"] },
-  storage: { outputs: composite([rule.inline({ below: "1MB" }), rule.localServer({ ttl: "1h" })]) },
+GPT-Live host integration (server only; OPENAI_API_KEY stays on the server):
+- Feed continuous paced mono PCM including silence at the configured 16/24 kHz.
+- Supply host input boundaries with await session.notifyUserSpeech(true/false).
+  These prepare request/history context; they neither pause PCM nor commit audio.
+- Notify actual audible playback with session.notifyPlayback(speaking). Output
+  PCM includes silence: do not equate every output packet with speaking. Do not
+  infer turn boundaries from timestamped transcript fragments.
+- session.on("transcript", ({ role, text, startMs, endMs }) => ...) preserves
+  overlapping captions. await session.say(text) prepares context and sends a
+  Responses backend user message, mirrored silently to the voice frontend;
+  backend continuation waits for outstanding tool results.
+- await session.stop() waits for final usage and rejects failed finalization.
+  session.resumeOutput() resumes manually muted output.
+
+Goals drive the conversation, not just a fixed sequence of business tools.
+For sales discovery, define goals to understand workflow/volume/pain points,
+recommend a fit using product tools, address objections, and agree on a next
+step (including a refusal). Mount useGoalRunner with delivery: "history" and
+let the model use glove_goal_status/update to record supported progress with
+version checks. No processRequest wrapper or custom goal prompt is needed.
+
+\`\`\`ts
+import { useGoalRunner, InMemoryGoalAdapter } from "glove-memory";
+// agent is built with realtimeModel({ provider: "openai-live", model: "gpt-live-1" }).
+const { runner } = useGoalRunner(agent, new InMemoryGoalAdapter(), {
+  scope: { subject: "demo-prospect", key: "sales-discovery" },
+  delivery: "history",
+  tools: { allow: ["status", "update", "history"] },
 });
+await runner.start(salesProgram);
+const call = new RealtimeSession({ agent });
+await call.start();
+call.respond("Introduce yourself and ask the first discovery question.");
+await agent.emitEvent({ id: "pilot-offer:1", source: "product-catalog",
+  content: "Growth now costs 39 USD per month instead of 49 USD." });
+// Host streams audio, reports speech/playback, then awaits call.stop().
 \`\`\`
 
-\`\`\`bash
-glovebox build ./glovebox.ts
-docker run -p 8080:8080 -e GLOVEBOX_KEY="$(cat dist/glovebox.key)" my-app
-\`\`\`
+History-delivered goals are saved once per changed snapshot at a user boundary;
+in-turn progress comes from tool results. Spontaneous events enter silently at a
+user/tool boundary or request speech at a quiet pause, and are saved once per
+event ID. Delivery to a provider does not guarantee a particular spoken response.
+GPT-Live appends reach its voice context; backend goal tools read authoritative
+Glove state. Appends are non-atomic and do not remove prior provider context.
 
-The deployed server exposes one authenticated WebSocket endpoint per session;
-\`glovebox-client\` speaks to it. Files cross the wire as \`FileRef\`
-(\`inline | url | server | s3 | gcs\`), never raw bytes.
+Runnable source: packages/glove-realtime/examples/live-goals (README, agent.ts,
+server.ts, client.js, capture.js, smoke.ts). From the repo with dependencies built
+and OPENAI_API_KEY in ignored .env.local: pnpm --filter glove-realtime demo:live.
+The browser example initiates a fictional sales call; it does not dial a phone.
+pnpm --filter glove-realtime test:live is an opt-in paid real-provider test of
+initiation, goal tools, product tools, spontaneous offers, history/deduplication,
+fresh-session recall and final usage. It uses typed replies plus continuous PCM
+silence and checks generated voice output; microphone recognition is a separate
+manual check. MemoryStore and InMemoryGoalAdapter survive provider reconnects
+only while retained in the process; use durable adapters for process restarts.
 
-## 11. Gotchas
+## 10. Gotchas
 
 - Tool \`description\` is the interface the model sees — write it for the model,
   not for a teammate.
-- Whatever \`do()\` returns costs context on every later turn. Return small,
-  structured data; put bulk in the display payload or a sandbox file.
+- \`do()\` returns \`{ status, data, message?, renderData? }\`; only \`data\` (and
+  \`message\` on errors) reaches the model. A raw object or string is not wrapped
+  (only glove-react's \`defineTool\` wraps), so the model would see nothing.
+- What \`data\` holds costs context on every later turn. Return small,
+  structured data; put bulk in \`renderData\`, the display payload or a file.
 - \`MemoryStore\` is in-process and disappears on restart. Implement
   \`StoreAdapter\` for durable sessions.
 - \`pushAndWait\` suspends the tool. It needs a client that can resolve the slot
@@ -947,13 +1226,18 @@ The deployed server exposes one authenticated WebSocket endpoint per session;
 - Prefer one \`execute_sql\` / \`execute_js\` surface over dozens of folded tools
   once a catalog gets large — it measurably improves accuracy and cost.
 
-## 12. Where to read more
+## 11. Where to read more
 
-- Docs index: ${SITE_URL}/docs/intro
+- Docs overview: ${SITE_URL}/docs
+- First principles: ${SITE_URL}/docs/first-principles
+- Primitives map: ${SITE_URL}/docs/primitives
+- Build it up, step by step: ${SITE_URL}/docs/build/loop
+- Harness blueprints: ${SITE_URL}/docs/harnesses
+- Deploy on Kuiper: ${SITE_URL}/foundry/docs/kuiper
 - Quickstart: ${SITE_URL}/docs/getting-started
 - All packages: ${SITE_URL}/docs/packages
 - Core API: ${SITE_URL}/docs/core
 - Machine index: ${SITE_URL}/llms.txt
 `;
 
-export const LLMS_FULL = `${CORE_LLMS_FULL}\n\n${FOUNDRY_LLMS_FULL}`;
+export const LLMS_FULL = `${CORE_LLMS_FULL.replace("${PRIMITIVES}", primitivesMarkdown())}\n\n${FOUNDRY_LLMS_FULL}`;

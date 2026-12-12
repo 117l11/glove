@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/showcase/coffee-shop");
 
 export default async function CoffeeShopPage() {
   return (
@@ -234,7 +237,7 @@ export function createAskPreferenceTool() {
     render({ props, resolve }) {
       return (
         <div style={{ padding: 20, background: "#fefdfb", border: "1px dashed #8fa88f" }}>
-          <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 14, fontWeight: 500, color: "#1e2e1e" }}>
+          <p style={{ fontFamily: "var(--sans)", fontSize: 14, fontWeight: 500, color: "#1e2e1e" }}>
             {props.question}
           </p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -247,7 +250,7 @@ export function createAskPreferenceTool() {
                   background: "transparent",
                   border: "1px solid #b8cab8",
                   color: "#2d422d",
-                  fontFamily: "'DM Sans', sans-serif",
+                  fontFamily: "var(--sans)",
                   fontSize: 13,
                   cursor: "pointer",
                 }}
@@ -267,10 +270,10 @@ export function createAskPreferenceTool() {
       };
       return (
         <div style={{ padding: 20, background: "#fefdfb", border: "1px dashed #8fa88f" }}>
-          <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 14, fontWeight: 500, color: "#1e2e1e" }}>
+          <p style={{ fontFamily: "var(--sans)", fontSize: 14, fontWeight: 500, color: "#1e2e1e" }}>
             {question}
           </p>
-          <div style={{ display: "inline-block", padding: "8px 16px", background: "#111a11", color: "#fefdfb", fontFamily: "'DM Sans', sans-serif", fontSize: 13 }}>
+          <div style={{ display: "inline-block", padding: "8px 16px", background: "#111a11", color: "#fefdfb", fontFamily: "var(--sans)", fontSize: 13 }}>
             {selected.label}
           </div>
         </div>
@@ -476,10 +479,10 @@ export function createAskPreferenceTool() {
           padding: 16,
           maxWidth: 400,
         }}>
-          <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 14, fontWeight: 600, color: "#111a11" }}>
+          <p style={{ fontFamily: "var(--sans)", fontSize: 14, fontWeight: 600, color: "#111a11" }}>
             {props.title}
           </p>
-          <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, lineHeight: 1.6, color: "#3d5a3d", whiteSpace: "pre-wrap" }}>
+          <p style={{ fontFamily: "var(--sans)", fontSize: 13, lineHeight: 1.6, color: "#3d5a3d", whiteSpace: "pre-wrap" }}>
             {props.content}
           </p>
         </div>
@@ -740,7 +743,7 @@ export function createCheckoutTool(cartOps: CartOps) {
       if ("cancelled" in result) {
         return (
           <div style={{ padding: 16, background: "#fefdfb", border: "1px solid #dce5dc" }}>
-            <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#6b8a6b", fontStyle: "italic" }}>
+            <p style={{ fontFamily: "var(--sans)", fontSize: 13, color: "#6b8a6b", fontStyle: "italic" }}>
               Checkout cancelled — continued shopping.
             </p>
           </div>
@@ -749,7 +752,7 @@ export function createCheckoutTool(cartOps: CartOps) {
 
       return (
         <div style={{ background: "#fefdfb", border: "1px solid #dce5dc", borderLeft: "3px solid #4ade80", padding: 16 }}>
-          <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 14, fontWeight: 600, color: "#111a11" }}>
+          <p style={{ fontFamily: "var(--sans)", fontSize: 14, fontWeight: 600, color: "#111a11" }}>
             Order Confirmed
           </p>
           {result.items.map((item) => (
@@ -985,11 +988,14 @@ export default function Chat({ sessionId }: { sessionId: string }) {
       </p>
 
       <p>
-        The hook also supports two turn modes:{" "}
+        The hook also supports three turn modes:{" "}
         <code>&quot;vad&quot;</code> (hands-free — the VAD detects when the
-        user stops talking and auto-commits the turn) and{" "}
+        user stops talking and auto-commits the turn),{" "}
         <code>&quot;manual&quot;</code> (push-to-talk — the user holds a
-        button or spacebar to record, and the turn commits on release).
+        button or spacebar to record, and the turn commits on release) and{" "}
+        <code>&quot;stt&quot;</code> (the STT provider decides when the user
+        is done; see <a href="/docs/voice#stt-turn-mode">STT Mode</a>). The
+        coffee shop uses the first two.
       </p>
 
       <h3>Step 4: The voice orb</h3>

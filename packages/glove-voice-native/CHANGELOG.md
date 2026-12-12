@@ -1,5 +1,68 @@
 # glove-voice-native
 
+## 0.3.13
+
+### Patch Changes
+
+- Updated dependencies [[`485efed`](https://github.com/porkytheblack/glove/commit/485efedad7f2126da72bd6b5115cadb0e8a8ae6b), [`1f2dc14`](https://github.com/porkytheblack/glove/commit/1f2dc14da91d656c392f76e6529786d35fecab3a), [`d373dc3`](https://github.com/porkytheblack/glove/commit/d373dc3319c3b22c3500860b86e71f9aafdcc4e2)]:
+  - glove-voice@3.7.0
+
+## 0.3.12
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.12
+
+## 0.3.11
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.11
+
+## 0.3.10
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.10
+
+## 0.3.9
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.9
+
+## 0.3.8
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.8
+
+## 0.3.7
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.7
+
+## 0.3.6
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.6
+
+## 0.3.5
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice@3.6.5
+
 ## 0.3.4
 
 ### Patch Changes

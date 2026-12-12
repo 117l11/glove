@@ -1,179 +1,217 @@
 ---
 name: glove-foundry
-description: Build, extend, debug, or review typed agent applications with Glove Foundry. Use for Foundry file routes, definitions and instances, lazy assembly, applications and transmissions, playbooks, schedules, conversations, working environments, multi-agent composition, observability, the inspector, or migration from Glovebox.
+description: Build agent systems with Glove Foundry instead of hand-rolling the infrastructure around agents — persisted agent instances per user or tenant, conversations, installable tools/apps/MCP, schedules, sleep and spawn, inbound channels (Slack, email, tickets, webhooks) with transmissions and playbooks, approvals and steering, a typed client, REST and OpenAI-compatible APIs, working environments, multi-agent composition and the inspector. Use when a project has foundry.config.ts, foundry.application.ts or agents/**/agent.ts, imports glove-foundry, or needs many agents, background work, inbound events or an agent API. Pair with the glove skill for harness primitives and the kuiper skill to deploy.
 ---
 
 # Glove Foundry
 
-Build Foundry projects as cohesive agent applications: typed code definitions, durable runtime data, message-aware assembly, and observable execution. Foundry is the preferred Glove application/runtime framework. Glovebox is deprecated and should only be maintained when a task explicitly targets a legacy Glovebox deployment.
+Glove gives you the primitives of one **harness** (loop, tools, context, state, workspace, surface, team). Foundry turns harnesses into a running **system**: many agents from one definition, acting on their own time, woken by the outside world, overseen by people and callable by other software. Kuiper then runs that system in **production** (see the `kuiper` skill).
 
-## Start with the repository
+Every agent Foundry runs is still a normal glove-core agent: tools, memory, MCP, REPLs, voice and every other Glove package mount the same way inside Foundry as outside it (see the `glove` skill).
 
-Before changing Foundry, inspect the current public surface and the closest executable example. Do not rely on remembered APIs.
+Docs: https://glove.dterminal.net/foundry/docs · Tutorial: https://glove.dterminal.net/foundry/docs/tutorial · Condensed reference: https://glove.dterminal.net/foundry/llms-full.txt · Canonical example: https://github.com/porkytheblack/glove/tree/main/examples/foundry-agent
 
-- Read [`packages/glove-foundry/docs/building-with-foundry.md`](../../../packages/glove-foundry/docs/building-with-foundry.md) for authoring conventions.
-- Read [`packages/glove-foundry/docs/architecture.md`](../../../packages/glove-foundry/docs/architecture.md) when changing definitions, instances, activation, persistence, credentials, or runtime boundaries.
-- Read [`packages/glove-foundry/docs/inspector.md`](../../../packages/glove-foundry/docs/inspector.md) for observability and workbench changes.
-- Use [`examples/foundry-agent`](../../../examples/foundry-agent) as the canonical small application. Use the Braind Storm and voice examples only when their specialized behavior is relevant.
-- Inspect exports in [`packages/glove-foundry/src/index.ts`](../../../packages/glove-foundry/src/index.ts) and tests beside the affected module before inventing a helper.
+## The mental model
 
-## Preserve the mental model
+| | Lives in | What it is |
+| --- | --- | --- |
+| **Definition** | code: `agents/<route>/agent.ts` | What an agent of this kind *can* assemble: model, prompt, tools, catalogue, memory, schedules. The file path is the id. |
+| **Instance** | data: `FoundryDataAdapter` | One persisted agent: `{ id, definitionId, workspaceId, name?, description?, context, installations, playbooks }`. Created by your app, the API, a seed, or a subscription when an event arrives. |
+| **Conversation** | data | A durable thread owned by one instance. An instance can own many. One run at a time: later runs wait their turn, and inbound events or delegation updates join the running turn. |
+| **Run** | a fresh child process | One message processed by a Glove assembled **from scratch** out of the definition, the instance and the message. Instance edits apply on the next message without a deploy. |
 
-Foundry separates immutable code definitions from mutable runtime data.
+Consequences you must design for:
 
-- `agents/<route>/agent.ts` defines reusable behavior and lazy assembly. It is not a running agent and never declares request input or result output.
-- Agent instances are persisted data with their own ids, workspace, context, installations, and playbooks. They can be provisioned, updated, removed, and reconstructed without changing the definition.
-- Conversations are first-class instance-owned records. One instance may own many conversations.
-- Applications, transmissions, predicates, actions, shared tools, MCP definitions, memory profiles, layers, subscribers, and schedules are composable code values colocated with the owning agent.
-- Installations, selected accounts/routes, playbooks, subscriptions, scheduled activations, workspace state, and conversations are runtime data.
+- **Anything held only in memory dies with the run.** `new MemoryStore(...)` as a `store`, in-memory memory adapters, module-level variables and `MemoryFoundryDataAdapter` writes made by tools do not survive to the next message. Persist the four boundaries below.
+- **Code identity comes from filenames; runtime identity is data.** Never add an `id` to a file-routed definition and never repeat string ids for code relationships; pass imported values (`install(helpdesk)`). String ids belong to instances, conversations, runs, accounts, routes, bindings and HTTP/database boundaries.
+- **Composition makes things available; installation mounts them.** `composeAgent(...)` lists shared tools, apps and MCP servers an instance *may* install. Tools every instance needs go in `defineAgent`'s `tools`.
 
-Filenames own static identity. Convention files default-export one definition, and static code references imported values. Do not repeat string ids for code-owned relationships or add an `id` to a file-routed definition. String ids are appropriate only after serialization or at database, HTTP, frontend, and other data boundaries.
+## Agents are data
 
-## Author colocated, composable definitions
+A definition is not an agent. It is everything a kind of agent *can* be, like a server-rendered page that renders whatever props it gets. The agents are instances, and who each one is lives in data: `name`, `description`, `context`, `installations` and `workspaceId`. Adding an agent, renaming it or giving it an app is a write, never a deploy.
 
-Use the conventional project shape and keep pieces atomic:
+- **Never one definition per agent.** `agents/sales-outbound/` next to `agents/inbox-manager/` means nobody can make a new one without a deploy. Write one `bot` definition; each bot is an instance.
+- **Never put names, jobs or per-user settings in code** (a prompt that says "You are Sales Outbound", a constant, an env var per customer). Put them on the instance and read them in resolvers.
+- **Branch on instance data, not ids**: `ctx.agentInstance.context.routines`, never `ctx.agentId === "maya-inbox"`.
+- **Seed known agents with `defineAgentInstance`; create the rest at runtime.** Describe a person's agents as plain data in `lib/`. Seed a demo or fixed account with `defineAgentInstance(importedDefinition, data)` in the data adapter (`agents: [...]`, `conversations: [createConversation(instance, …)]`; written only when the id is missing). Create everyone else with `createAgent(route, data)` when they sign up: the route string belongs at the HTTP boundary, an import everywhere else.
+- **Agents can change their own data with a tool.** A `take_job` tool writes `name` and `description` with `ctx.data.putAgent(...)`; your app does the same with `configureAgent(id, { name })`.
+- **A workspace is a tenant** (a person, a team, a company). Agents in one share workspace entries, and with `mesh` they are peers. A conversation carries data too (`conversation.context`, such as the members of a group chat).
+- **Split definitions only by what an agent can do or must load**: a voice front with its own `run`, a worker that loads a sandbox SDK, a read-only agent whose tools must never mix with acting ones. Even then, every agent of that kind is an instance.
 
-```text
-agents/<agent>/
-  agent.ts
-  composition.ts
-  apps/*.app.ts
-  transmissions/*.transmission.ts
-  events/*.event.ts
-  predicates/*.predicate.ts
-  actions/*.action.ts
-  connections/*.connection.ts
-  tools/*.tool.ts
-  mcp/*.mcp.ts
-  memory/*.memory.ts
-  inboxes/*.inbox.ts
-  layers/*.layer.ts
-  subscribers/*.subscriber.ts
-  schedules/*.ts
-```
+Docs: https://glove.dterminal.net/foundry/docs/agents-are-data
 
-Use `composeAgent(...)` to assemble the agent-local catalogue. Composition makes definitions available; it does not install applications, MCPs, or shared tools. An instance chooses those surfaces dynamically with typed `install(...)` records.
+## The five parts Foundry adds
 
-Prefer the definition helper that owns the contract (`defineAgent`, `defineApp`, `defineTransmission`, `defineSharedTool`, `defineMcp`, `defineMemory`, `defineLayer`, `defineSchedule`, and related helpers). Let the definition's Zod or Effect schema carry config types through installation and runtime decoding. Do not add parallel handwritten config types or cast away inference.
+| Part | Question | Foundry's answer |
+| --- | --- | --- |
+| **Identity** | Whose agent is this? | One definition in code, many instances in data, each with its own conversations, context, installed capabilities and workspace. |
+| **Time** | When does it act? | Schedules, sleep, spawn and background work are built-in agent tools backed by durable activations. |
+| **Arrival** | What wakes it up? | Transmissions turn Slack, email, tickets or webhooks into typed events; playbooks route them; subscriptions create the instance if none exists. |
+| **Oversight** | Who keeps it in check? | Permission-gated tools become stored approvals a person decides from a link (a late decision resumes the run), running work can be steered, the inspector shows every run, model call and tool call. |
+| **Access** | How does other software call it? | A typed client, REST, an async run API and OpenAI-compatible endpoints, all writing into durable conversations. |
 
-## Resolve behavior lazily
+## Before you build it, use this
 
-Agent assembly is contextual. Use a direct value for fixed behavior and a resolver when the result can depend on the instance, conversation, workspace, installation state, current Glove message, prior messages, or request.
+| If you're about to write… | Use | API |
+| --- | --- | --- |
+| a factory that rebuilds the agent per request from a switch over tenants | Definitions with resolvers | `export default defineAgent({ model: () => …, systemPrompt: (_agent, ctx) => …, tools: (_agent, ctx) => … })` |
+| a definition per agent, or an agent's name in its prompt | Instances as data | `createAgent(route, { workspaceId, name, description, context, installations })` · `configureAgent(id, { name })` |
+| an agents-per-customer table and lookup | Instances | `client.agent(route).create({ workspaceId, context })` · `defineAgentInstance(definition, { … })` |
+| thread tables and message routing | Conversations | `client.createConversation(agentId)` · `client.send(agentId, conversationId, text)` · `client.conversationTranscript(…)` |
+| per-customer feature flags around tool lists | Installable capabilities | `defineSharedTool` · `defineApp` · `defineMcp` + `install(definition, config)` / `client.install` / `PUT /api/installations` |
+| coordination tables between agents | Shared work | `glove_foundry_workspace` · `glove_foundry_tasks` · `glove_foundry_shared_inbox` · `glove_foundry_environment`; `compareAndSetWorkspaceEntry` for optimistic writes |
+| serialising runtime state yourself | Data adapters | `new FileFoundryDataAdapter({ file })` (one host) · a transactional `FoundryDataAdapter` (many hosts) |
+| cron jobs and a job queue that call your agent | Schedules | `defineSchedule({ name, timing: { kind: "cron", expression, timezone? }, message })` returned from `schedules`; agents use `glove_foundry_schedule` |
+| "check back later" state and a timer | Sleep | `glove_foundry_sleep({ kind: "for", duration: "20m", message })` — never `setTimeout` |
+| fire-and-forget promises that die with the request | Spawn and background | `glove_foundry_spawn` · `glove_foundry_background` |
+| a reminders CRUD API for the agent | Schedule management | `glove_foundry_schedules({ action: "list" \| "update" \| "pause" \| "resume" \| "cancel" })` |
+| a webhook handler and an API client per channel | Transmissions | `defineTransmission({ account, inbound, outbound })` (Effect Schema types) |
+| polling loops and socket clients you keep alive | Applications and connections | `defineApp({ inbound, outbound, connections })` · `defineConnection(…)` |
+| an MCP client per user with their token, all its tools in context | Apps backed by MCP | `defineApp({ mcp: { entry, auth: (session) => headers, tools: (tool) => "allow" \| "ask" \| "hide" } })` installed with `accountId`; reads as functions with `defineRepl({ programmaticTools: { select: ({ apps }) => …, keepDirect: false } })` |
+| an accounts table Foundry should read, and routes that vanish on restart | Your account store | `defineApplication({ services: Layer.mergeAll(Layer.succeed(AccountDirectory, …), fileTopologyStore(file), memoryEventStore) })` |
+| a dispatcher deciding which agent handles which event | Playbooks | `composePlaybook({ transmission, match, directives })` returned from `playbooks` |
+| onboarding code that creates an agent before its first message | Subscriptions | `client.putPlaybookSubscription(…)` / `PUT /api/playbook-subscriptions` (singleton, per-thread, per-event, existing, custom provisioning) |
+| waking an LLM agent to read every event | Inbound triage | `classifyInbound(…)` · `classifierPredicate(…)` from `glove-classifier/foundry` |
+| an approvals table and a pause/resume flow | Approvals | `requiresPermission` on a tool or outbound transmission → `client.approvals({ status: "pending" })` + `client.resolveApproval(id, "approve" \| "deny")` |
+| cancel-and-resend logic that races the old run | Steering | `handle.steer(message)` · `POST /v1/runs/:id/steer` |
+| an admin dashboard and a debug chat | Inspector and WebChat | `glove foundry dev` → http://127.0.0.1:4141 |
+| log scraping to reconstruct what an agent did | Event stream | `GET /api/events` (SSE) · `defineSubscriber(…)` · `ctx.emit({ type, data })` |
+| a hand-written HTTP client for your agent service | Typed client | `createFoundryClient<FoundryRoutes>({ baseUrl })` from `glove-foundry/client` |
+| an adapter so chat UIs can reach your agent | OpenAI-compatible API | `POST /v1/chat/completions` · `POST /v1/responses` (`model` = instance id) |
+| a job-status API around your agent | Run API and REST | `POST /v1/runs` · `GET /v1/runs/:id/events` · `/api/*` |
+| auth middleware in front of every route | Request authorization | `defineApplication({ requestAuthorization: { identifier, challenge, authorize } })` |
+| a chat agent that queues jobs for worker agents and polls for results | Delegates (layered agents) | `delegates: [{ agent: "coder", description }]` → `glove_foundry_delegate` / `glove_foundry_reply`; workers get `glove_foundry_ask`; results come back to the conversation |
+| workers an agent owns that keep their identity, memory and files across tasks | Durable subagents | `durableSubagents: { research: { agent: researcher, inherit } }` → the same delegate tools plus `glove_foundry_message`; Foundry creates the worker on first use |
+| agents that already exist as instances messaging each other | Glove Mesh, hosted by Foundry | `mesh: true` (or `{ peers, waitMs, mount }`) → `glove_mesh_list_agents` / `glove_mesh_send_message({ to: instanceId, content })`; the recipient's final reply comes back as a `<mesh-message status="replied">` |
+| a WebSocket call server around `RealtimeAgent` | Voice calls | `run: voiceCall({ room: (ctx) => webSocketRoom({ port, token }), greeting })` from `glove-foundry/voice`, `model: s2sDrivenModel(…)` |
+| typed agent-to-agent calls, a subagent router | Calls and subagents | `defineCall({ name, input, output, handler })` · `defineSubagent(…)` |
+| a sandbox runner, file store or REPL wiring | Working environment, REPL | `workingEnvironment: defineWorkingEnvironment({ options, persistence })` · `repl: defineRepl({ language, session, programmaticTools })` |
+| goal/form/fact plumbing per conversation | Guidance fields | lazy `goals`, `facts`, `forms`, `contextProviders` fields (`defineGoals`, `defineFacts`, `defineForms`) |
 
-Common lazy fields include model, system prompt, tools, memory, inboxes, layers, subscribers, calls, subagents, mesh, playbooks, schedules, working environment, REPL, build, and run.
-
-- Inboxes must be lazy; do not model an inbox as a static singleton.
-- Applications, MCPs, and shared tools are available through composition but mounted only when installed on the current instance.
-- Memory belongs to the agent definition and may be selected lazily for the current context.
-- A custom `build` augments assembly; a custom `run` controls execution. Prefer the default path unless a real lifecycle requirement needs an override.
-- Use the native Glove `Message` shape. Do not invent a Foundry-specific input/output contract inside `defineAgent`.
-
-## Applications, transmissions, and credentials
-
-An application may own multiple inbound and outbound transmissions. Outbound transmissions become validated tools only when the application is installed. Transmission definitions own authentication, normalization, classification, predicates, serialization, and delivery behavior; playbooks remain data-oriented policy.
-
-Connections are colocated with their application and receive the narrow Foundry connection context. Keep backend concepts such as Station networks, beacons, signals, or worker topology out of public Foundry definitions, client types, manifests, and inspector language. Expose only purpose-built agent-system concepts such as inbound connections, activations, scheduled work, and runs.
-
-Foundry never acquires, refreshes, or stores credential material. Account records contain safe metadata and opaque access references. The consumer's account-session/provider adapter owns credential lookup and refresh. Never copy secrets into instance data, manifests, prompts, telemetry, or inspector payloads.
-
-## Playbooks, inbound activation, and provisioning
-
-Playbooks are serializable instance policy composed at runtime from imported transmission primitives. They match inbound events, supply directives and serialization, and describe any outbound response route. They are not a global file-routed registry.
-
-Agent definitions may lazily return desired playbooks, and persisted instances may carry frontend-authored playbooks. Durable playbook subscriptions are evaluated even when no instance exists and may provision zero, one, or many subscribed agents before delivering the event into a conversation.
-
-When changing inbound behavior, preserve idempotency: claim delivery by route and event before provisioning or enqueueing runs. Provision through the data adapter so `provisioningKey` remains atomic.
-
-## Schedules, sleep, and future work
-
-Schedules are agent-local definition values that reconcile into persisted activations. They are not a system-wide static registry.
-
-- A lazy `schedules` resolver may load predefined desired schedules for an agent instance.
-- Agents create future or recurring work with Foundry's schedule tool.
-- Agents must be able to list, update, and cancel their own scheduled triggers.
-- Sleep suspends the logical run and wakes the same instance and conversation later with a resolution message.
-- Pending and recurring activations must reconstruct from a durable `FoundryDataAdapter` on restart.
-
-Do not expose the private execution backend as the authoring model for schedules or sleep.
-
-## Working environment, VFS, REPL, and media
-
-Foundry mounts native Glove surfaces instead of reimplementing them.
-
-- Use `defineWorkingEnvironment(...)` for a guarded VFS, scripts, history, checkpoints, and artifact export.
-- Add a persistence adapter when work must survive across runs. Treat the VFS as the durable boundary; REPL bindings are run-scoped.
-- Use `defineRepl(...)` with `glove-js`, `glove-python`, or `glove-lisp` for computation over explicitly registered functions.
-- Use `glove-image` and the working-environment format adapters for image, document, slide, spreadsheet, archive, audio, or video work.
-- Pass artifacts between agents by durable workspace/VFS references rather than copying large document bodies into prompts.
-- For HTTP calls/downloads/uploads and host keystores, read [HTTP files and host secrets](../../../packages/glove-working-environment/HTTP-AND-SECRETS.md). Mount `fetchFiles()` and `secret()` in the environment options; scope the host store to the owning instance and re-supply it after restore. Snapshots do not persist secrets or network grants.
-- Native fetch blocks non-public DNS/IP destinations; private services require exact host opt-ins. Keep credentials in host aliases, not scripts or manifests. Custom transports own equivalent network/TLS safety. In adapter bindings, read `ctx.signal` at call time so run termination aborts host I/O.
-
-## Goals, facts, and prepared workflows
-
-Goals, forms, and pinned context require glove-core >=4.0.0 for live runtime snapshots. They append transient user-role messages at the model-input tail before each model iteration without rewriting system instructions or saved history. Runnable proxies forward `addContextProvider` and `getRuntimeContext`; subscribers receive `runtime_context` snapshots. Realtime voice refreshes silently at start and after tools; call `await realtime.refreshContext()` after external changes.
-
-Use `glove-memory/goals` for dynamic goals and `glove-facts` for reusable scoped evidence; there is no standalone `glove-goals` package. Mount `useGoalRunner` or `useFormRunner` from `glove-memory/tools` on the conversational runnable, and `useFacts` from `glove-facts` for capture.
-
-Enable shared preparation with `new FactPreparation(facts, { agent: preparationAgent })`. Supply a dedicated, built Glove runnable and separate store per fact scope, with the application's tracing subscribers attached. The library mounts `submit_preparation` and calls `processRequest`; do not bypass Glove with a direct model invocation or substitute the conversational agent. No agent means automatic preparation is off while capture/manual progression remain available. Host rules allowlist fields/items; workflow commits retain authority over values, progress and effects.
-
-Use the first-class lazy `goals`, `facts`, `forms`, and `contextProviders` fields. Read [Foundry guidance](../../../packages/glove-foundry/docs/guidance.md) for mounting, typed execution handles, conversation-default scope, instance sharing, native preparation, and durable SQLite adapters. A definition-provided program seeds absent goals; later revisions require native CAS and a reason. Context providers are read-only transient snapshots, never a second inference loop. Keep the [shared workflow guide](https://github.com/porkytheblack/glove/blob/main/.claude/skills/glove/workflows.md) and [facts adapter contracts](../../../packages/glove-facts/README.md) authoritative for evidence, correction, tracing and recovery.
-
-## Realtime voice hosts
-
-Use `glove-voice-s2s` with `RealtimeAgent` for OpenAI Realtime, Gemini Live, or
-GPT-Live (`provider: "openai-live"`, available in 0.4.0). A voice session does not
-run Foundry's durable lifecycle: expose a delegation tool backed by the native
-client and an instance/conversation when work needs persistence and observability.
-GPT-Live uses a Responses backend for the same Glove tools; Live client delegation
-is not implemented. The host owns server credentials, continuous PCM pacing
-including silence, timestamped transcript fragments, and playback/avatar utterance
-boundaries. Do not reuse Realtime VAD or final-turn assumptions. Await `stop()`
-in scoped cleanup so final usage can arrive. Read the
-[voice host guide](../../../packages/glove-foundry/docs/building-with-foundry.md#voice-hosts)
-and [GPT-Live contract](../../../packages/glove-voice-s2s/README.md#gpt-live) before
-adapting an existing room example.
-
-## Multi-agent systems
-
-Choose the smallest correct composition surface:
-
-- `defineSubagent` for an isolated nested task under a parent run.
-- Foundry calls for typed agent-to-agent or agent-to-service invocation.
-- Mesh for peer messaging and acknowledgements.
-- Playbook subscriptions for inbound events that can provision a workforce.
-- Workspaces, conversations, inbox items, tasks, and artifacts for durable coordination.
-
-Keep agent definition identity separate from agent instance identity in traces and APIs. Make concurrent campaigns distinct instances/conversations/runs so orchestration and progress remain legible.
-
-## Effect and error handling
-
-Foundry's service, persistence, transmission, and orchestration internals are Effect-native. Preserve typed errors, resource scopes, cancellation, and service boundaries. Use `Effect.gen`, schemas, layers, and scoped finalizers where they clarify lifecycle or failure semantics. Do not wrap Effect code in ad-hoc promises merely to suppress its error channel.
-
-User-provided Glove callbacks may return promises where the public type permits it. Keep adapters replaceable and avoid coupling domain definitions to the in-memory implementation.
-
-## Observability and inspector language
-
-Emit safe, correlated events using Foundry concepts: definition, instance, conversation, activation, run, model, tool, application, transmission, inbox, memory, MCP, workspace, artifact, and system. Show work intent, action, handoff, status, and result—not private hidden reasoning or raw secrets.
-
-The inspector should make the causal path obvious:
+## Project layout
 
 ```text
-arrival -> matched playbook -> provisioned instance(s) -> conversations -> runs -> artifacts/outcomes
+agents/<route>/agent.ts                 defineAgent (route id = folder path; nested folders nest ids)
+agents/<route>/composition.ts           composeAgent(...) catalogue
+agents/<route>/tools/*.tool.ts          defineSharedTool
+agents/<route>/apps/*.app.ts            defineApp
+agents/<route>/transmissions/*.transmission.ts   defineTransmission
+agents/<route>/events/*.event.ts        defineTransmissionEvent
+agents/<route>/predicates/*.predicate.ts         defineTransmissionPredicate
+agents/<route>/actions/*.action.ts      definePlaybookAction
+agents/<route>/connections/*.connection.ts       defineConnection
+agents/<route>/mcp/*.mcp.ts             defineMcp
+agents/<route>/memory/*.memory.ts       defineMemory
+agents/<route>/layers/*.layer.ts        defineLayer
+agents/<route>/subscribers/*.subscriber.ts       defineSubscriber
+foundry.application.ts                  defineApplication: data adapter, conversation store, accounts, routes, bindings, auth, daemon
+foundry.config.ts                       defineConfig (from glove-foundry/config): server, execution, observability
+.foundry/routes.d.ts                    generated FoundryRoutes type — never edit
 ```
 
-Avoid provider/backend error jargon in primary UI copy. Put detailed raw events behind diagnostics while presenting a plain-language current state and next action.
+**Keep `agent.ts` for assembly.** It holds imports and one `defineAgent` call whose fields are values, imported definitions or one-line resolvers. Write the parts beside it: `prompt.ts` (a function that returns the prompt), `tools.ts` (always-on tools), `call.ts` (payload schema + `voiceCall`), `workspace.ts`, `*.memory.ts`; shared choices (the model per layer, the store, workspace persistence) in `lib/`. Sibling delegates are routes (`delegates`) and mesh peers are instance ids, so neither imports another `agent.ts`. A durable subagent's definition is imported, because the parent owns it.
 
-## Verification
+Each convention file default-exports one definition. Schedules are **not** auto-discovered: keep `defineSchedule` values in ordinary modules and return them from the agent's `schedules` field. Memory profiles, layers and subscribers are definition surfaces: list them in `components` **and** select them in `memory` / `layers` / `subscribers`.
 
-Run checks proportional to the change. For framework work, the normal floor is:
+## defineAgent
+
+Every assembly field is a literal or a resolver `(agent, ctx) => value | Promise<value>`, re-resolved on every run against the instance, conversation and current message. Fields: `description`, `tags`, `components`, `store`, `model`, `systemPrompt`, `displayManager`, `serverMode`, `maxRetries`, `maxConsecutiveErrors`, `compactionLimit`, `compactionInstructions`, `maxTurns`, `enableToolResultSummary`, `tools`, `hooks`, `skills`, `subagents`, `memory`, `goals`, `facts`, `forms`, `contextProviders`, `inboxes` (always a function), `subscribers`, `layers`, `calls`, `schedules`, `playbooks`, `mesh`, `workingEnvironment`, `repl`, `configure(agent, ctx)`, `build(agent, ctx)`, `spawn(agent, ctx, message)`, `run(agent, ctx)`, `delegates`, `durableSubagents`, `answerWaitMs`, `eventDelivery`, `runTimeoutMs`, `maxConcurrentRuns`, `mcpAdapter`, `accountSessions`.
+
+```ts
+import { createAdapter } from "glove-core/models/providers";
+import { defineAgent } from "glove-foundry";
+import { z } from "zod";
+import { FileStore } from "../../lib/file-store.js"; // durable transcripts; the starter templates ship one
+
+export default defineAgent({
+  description: "Answers questions about orders",
+  model: () => createAdapter({ provider: "openrouter", model: "openai/gpt-4.1-mini" }),
+  store: ({ conversationId }) => FileStore.open(conversationId),
+  systemPrompt: (_agent, ctx) => `You are support for ${ctx.agentInstance.context.company}.`,
+  tools: [{
+    name: "lookup_order",
+    description: "Find an order by id",
+    inputSchema: z.object({ orderId: z.string() }),
+    async do({ orderId }) { return { status: "success", data: { orderId, state: "shipped" } }; },
+  }],
+});
+```
+
+A definition never declares request input/output (Foundry owns them) and is never an instance. `configure(agent, ctx)` is where you call capability mounts (`mountBrowser`, `mountMcp`, …) and register `ctx.onCleanup` immediately after acquiring a resource. A custom `run` should end in `ctx.defaultRun()` unless it truly replaces the loop.
+
+## Persistence: four separate boundaries
+
+1. **Runtime data** (instances, conversations, activations, workspace, VFS snapshots): `FileFoundryDataAdapter({ file })` for one host; a transactional adapter for several.
+2. **Transcripts**: the agent `store` / application `conversationStore`. A plain `MemoryStore` starts empty on every run.
+3. **Structured memory**: glove-memory adapters, e.g. `createSqliteMemoryAdapters({ file, namespace, schema })` from `glove-memory/sqlite` (Node 22.13+), scoped by trusted instance identity.
+4. **Working-environment files**: `foundryDataEnvironmentPersistence({ scope })` or a persistent `Vfs`.
+
+Persisting one does not persist the others. Run **one runtime per data store** (every runtime arms the schedules it finds). Runs, events and pending approvals live in the Foundry process and are lost on restart; activations are rebuilt from the data adapter.
+
+## Calling and operating
+
+```ts
+import { createFoundryClient } from "glove-foundry/client";
+import type { FoundryRoutes } from "./.foundry/routes.js";
+
+const foundry = createFoundryClient<FoundryRoutes>({ baseUrl: process.env.FOUNDRY_URL! });
+const agent = await foundry.agent("support").create({ workspaceId: "acme", context: { company: "Acme" } });
+const conversation = await foundry.createConversation(agent.id);
+const run = await foundry.send(agent.id, conversation.id, "Where is order 1042?");
+const done = await run.wait({ timeoutMs: 120_000 }); // also run.cancel(), run.steer(text), run.events()
+```
+
+- **OpenAI SDKs**: `model` is an instance id (or a route with exactly one instance); instances are never created implicitly. Reuse `user`, `conversation_id` or the returned `x-foundry-conversation-id` header to continue a conversation.
+- **Approvals** are stored and fail closed. A run waits 60 s, then suspends; the approval stays open 7 days and a later decision resumes the run at that call. They do not engage if `defineAgent` supplies its own `displayManager`.
+- **Steering** is interrupt-and-restart in the same conversation; it never injects text mid side effect.
+- **Health**: `GET /health` and `/health/detailed` answer 200 when `ok` is true, 503 with the same body otherwise.
+- **Security**: Foundry binds loopback by default and refuses a public interface without `requestAuthorization`. Foundry never acquires, stores or refreshes credentials; accounts carry an opaque `accessRef` your adapter resolves.
+
+## Layered agents and voice
+
+Split an assistant by how fast each part must reply, what context it keeps and how long it runs. The **interactor** (fast model, personal memory, the person's chat or call) lists sibling **workers** in `delegates`; workers get their own tools (sandbox, browser, APIs) and no memory of the person. `glove_foundry_delegate({ to, task })` returns at once; the worker's final reply comes back to the delegating conversation as a `<delegation status="completed">` message: into the delegating turn at its next tool step if it is still working, otherwise as a new run once the conversation is free. A worker asks with `glove_foundry_ask` (waits `answerWaitMs`, default 90 s, in-run, then suspends); the interactor answers with `glove_foundry_reply`, from memory or after asking the person. For calls, `run: voiceCall(...)` speaks delegation updates at the next pause and keeps approval-gated tools off the line. Details: [references/building.md](references/building.md#layered-agents-and-voice); runnable: `examples/foundry-layered-assistant`.
+
+**Durable subagents.** `durableSubagents: { research: { agent: researcher, inherit } }` gives an agent workers it owns, created on first use and kept with their own memory and files. The delegate tools address them by slot name, and `glove_foundry_message` sends a message without a task. Details: `packages/glove-foundry/docs/durable-subagents.md`.
+
+## Messaging existing agents: the hosted mesh
+
+For agents that already exist as peers, each its own instance in one workspace (a person's bots), `mesh: true` (or `{ peers, waitMs, mount }`) puts an agent on Glove Mesh, hosted by Foundry. Workers an agent owns belong in `delegates` or `durableSubagents` instead. It gets `glove_mesh_list_agents`, `glove_mesh_send_message`, `glove_mesh_broadcast` and `glove_mesh_acknowledge` (the same names and inputs as glove-mesh) and addresses other agents by **instance id**. Its peers are the other instances in its workspace that pass `peers(self, peer)`; their names and descriptions come from the instances. An agent can always answer whoever messaged it.
+
+A new message starts a **thread**, a conversation on the recipient. The recipient's final non-empty reply goes back on its own as a `<mesh-message status="replied">` message: into a run that is listening (a call), or as one new run (`request.source.kind === "mesh"`) once the conversation is free. A failed or cancelled run sends `status="failed"`. The recipient can ask back with `glove_mesh_send_message` to the sender, who answers with `in_reply_to`. `blocking: true` waits up to `waitMs` (default 90 s) in the same run; after that the run suspends (`suspension.kind === "mesh"`) and the reply arrives as the next run. `mount(ctx)` decides per run whether the tools are mounted at all, such as none on scheduled research. `runtime.listThreads({ agentId?, conversationId?, to?, status? })` lists threads. Mesh messages ride the same event journal as delegation updates. A `mesh` value with an `adapter` is the raw glove-mesh transport (`FoundryMeshConfig`).
+
+## Whole products to copy from
+
+Four always-on products rebuilt from these primitives, each runnable offline with `pnpm verify` and deployable on Kuiper:
+
+- `examples/foundry-bot-crew` (like Grok Bot): one `bot` definition. Every bot is an instance in its owner's workspace, and its name, job and apps are data; a new bot names itself and sets its working style with a `take_job` tool. The bots are siblings with no coordinator kind: one is starred as the Primary Bot (`context.starred`, data you can move) and takes asks that name no bot, handing siblings their part; each runs when its person writes to it, when it is @-mentioned in a group chat, when a sibling hands it work over the mesh, or when its routine fires. A routine on a schedule is the bot's own `glove_foundry_schedule`; after an event, `add_routine` writes `context.routines` and the playbook is built from it. A group chat has no host: a conversation per member, and `postToGroup` sends to the bots a message mentions. Gmail and Linear are Foundry apps installed with the person's accounts (`connect_app` asks, `connectApp` gives the account to every bot): MCP reads in code, Gmail's send as an approved outbound transmission, new mail through a `gmail-watch` connection to every bot whose routine asks. Also: one computer per workspace (`foundryDataEnvironmentPersistence({ scope: "workspace" })`), skills in workspace entries invoked as `/name` through the `skills` resolver, approvals where `alwaysAsk` wins over `alwaysAllow`, limits of 50 bots per person and 50 routines per bot, and `duplicateBot`/templates that copy routines and skills but never memory, chats or accounts. Maya's first bot is seeded with `defineAgentInstance`.
+- `examples/foundry-proactive-partner` (like Claude Duet): one partner instance and one conversation per person, connected Gmail and Calendar apps read in one program, new mail into the thread, Gmail's send wrapped by a guard in `configure`, cron schedules built from the person's preferences in their time zone, a notify tool used only when needed, approval-gated actions with the function form of `requiresPermission`, a guard on outbound text, its own computer as a durable subagent, `voiceCall`.
+- `examples/foundry-standing-agents` (like OpenAI's dots): one `dot` definition, working from a connected Gmail app whose send goes through the dot's auto-review; each person's dot is an instance they name, with their ongoing responsibilities and Custom Rules (act without asking, act when asked, ask first, hand off to you) in context, and a specialist dot is the same definition in an organisation's workspace with its own account. Runs it starts itself get read-only tools, no computer and no builder (resolvers plus `configure`), while runs started from a run that may act (follow-ups) carry `followUp: true` and act under the rules, and no run can change a schedule's payload; an auto-review wrapper gates every acting tool, with password changes and money transfers always the person's and deletions, installs and saved-card purchases always asking; a monitor pauses the dot after repeated hand-offs; it has its own computer; one conversation per channel (app, Slack, a call) shares memory; coding jobs go to the dot's builder, a durable subagent.
+- `examples/foundry-personal-agent` (like Meta's Muse): one Muse per person, named and styled from the person's data, in the app and on WhatsApp (a Foundry app with a transmission each way, one shared inbound route, a route per person that fixes the recipient), sharing memory. Connected apps at the access the person picks (installation `config.access`: read hides writes and turns off the send binding). Its own browser on Kuiper (`kuiperBrowser` from `glove-execution/kuiper`, session and profile IDs on the instance, reconnected each run) behind a Sentinel as the browser's `guard` (rules in code, then its own `llmClassifier` model; it never sees Muse's conversation; read and write granted per site), tabs that add an agent token to the browser's real user agent and a rule to stop when a site turns agents away, sign-ins the person does in Kuiper's live view (`browser.handOff`, delivered by host code), `buy` with a one-time card typed into the checkout by host code, plans as Foundry goals at instance scope, a daily suggestion schedule, a subscriber-written log of past and planned actions, `glove_context_unset` to forget (the log records only that memory changed).
+
+All four connect apps the same way; copy `lib/accounts.ts`, `lib/connect.ts`, `lib/oauth.ts` and `agents/*/apps/` from any of them.
+
+## Built-in agent tools (on every Foundry agent)
+
+`glove_foundry_spawn`, `glove_foundry_schedule`, `glove_foundry_schedules`, `glove_foundry_sleep`, `glove_foundry_background`, `glove_foundry_transmit`, `glove_foundry_conversations`, `glove_foundry_workspace`, `glove_foundry_shared_inbox`, `glove_foundry_tasks`, `glove_foundry_environment`. Inputs are in [references/condensed-reference.md](references/condensed-reference.md#8-built-in-agent-tools-mounted-on-every-foundry-agent).
+
+## Create, run and check a project
 
 ```bash
-pnpm --filter glove-foundry typecheck
-pnpm --filter glove-foundry test
-pnpm --filter glove-foundry build
-pnpm --filter glove-foundry-example typecheck
-pnpm --filter glove-foundry-example verify:architecture
-pnpm --filter glove-foundry-example verify
+npx glove-foundry init my-agents          # wizard; --template travel-concierge|minimal, --target standalone|nextjs
+cd my-agents && pnpm dev                    # runtime + inspector on http://127.0.0.1:4141
+pnpm typecheck && pnpm lint                 # generated scripts: tsc --noEmit, eslint with the glove-foundry preset
 ```
 
-For scaffold or public API changes, also generate a temporary project and verify its typecheck. For inspector/site changes, build the site and exercise the affected UI. Assert behavioral invariants rather than snapshots of prose. Finish with `git diff --check` and check that no credential value entered generated files, events, or manifests.
+Node 22+ (22.13+ for SQLite memory). In an existing Next.js app `init .` adds `foundry/`, `lib/foundry.ts` and `foundry:dev` / `foundry:start` scripts; the runtime stays a separate process reached over HTTP.
+
+## Deploy
+
+Kuiper deploys a Foundry folder with no Dockerfile (`glove foundry start --host 0.0.0.0 --port 4141`, a `/data` disk, one replica), wires secrets and the model gateway through variables, and reads runs into its dashboard. Before deploying: add `requestAuthorization`, persist all four boundaries under `/data`, and read the `kuiper` skill. Guide: https://glove.dterminal.net/foundry/docs/kuiper · elsewhere: https://glove.dterminal.net/foundry/docs/deploy
+
+## Reference files
+
+| File | Read when |
+| --- | --- |
+| [references/condensed-reference.md](references/condensed-reference.md) | Exact fields, endpoints, CLI flags, built-in tool inputs, the durable `FileStore`, application/config keys |
+| [references/building.md](references/building.md) | Authoring rules for definitions, applications, transmissions, credentials, playbooks, schedules, managed execution, working environments, guidance, layered agents and voice calls, multi-agent systems |
+| [references/contributing.md](references/contributing.md) | Only when changing the glove-foundry package, its inspector or its examples |

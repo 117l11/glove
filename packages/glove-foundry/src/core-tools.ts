@@ -1,6 +1,7 @@
+import type { DurableMessageCommand } from "./durable-subagents.js";
 import { randomUUID } from "node:crypto";
 import type { GloveFoldArgs } from "glove-core";
-import { Effect, JSONSchema, Schema } from "effect";
+import { Effect, Either, JSONSchema, ParseResult, Schema } from "effect";
 import { z } from "zod";
 import type { AgentAssemblyContext } from "./definition.js";
 import { id as foundryId } from "./primitives.js";
@@ -11,6 +12,8 @@ import type {
 } from "./capabilities.js";
 import type { AnyFoundryTransmission } from "./integration.js";
 import type { AgentPlaybook } from "./playbook.js";
+import type { FoundryDelegationCommand } from "./delegation.js";
+import type { FoundryMeshCommand } from "./mesh.js";
 import {
   durationMillis,
   normalizeScheduleTiming,
@@ -47,8 +50,7 @@ export type FoundryCoreCommand =
       readonly payload?: unknown;
       readonly timing:
         | { readonly kind: "at"; readonly at: string }
-        | { readonly kind: "every"; readonly intervalMs: number }
-        | { readonly kind: "cron"; readonly expression: string; readonly timezone: string };
+        | FoundryScheduleTiming;
     }
   | {
       readonly id: string;
@@ -150,7 +152,10 @@ export type FoundryCoreCommand =
       readonly observability?: unknown;
       readonly applicationId?: string;
       readonly transmissionId?: string;
-    };
+    }
+  | FoundryDelegationCommand
+  | DurableMessageCommand
+  | FoundryMeshCommand;
 
 function commandId(): string {
   return `command_${randomUUID()}`;
@@ -177,11 +182,14 @@ function afterDuration(value: string): string {
   return (normalizeScheduleTiming({ kind: "after", duration: value }) as { kind: "at"; at: string }).at;
 }
 
+const misfireSchema = z.enum(["fire-once", "skip", "catch-up"]).optional()
+  .describe("Occurrences missed while the runtime was down: fire-once (default) delivers one, catch-up delivers each, skip drops any more than a minute late");
+
 const timingInputSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("at"), at: z.string().datetime() }),
   z.object({ kind: z.literal("after"), duration: durationSchema("Delay before the one-time activation") }),
-  z.object({ kind: z.literal("every"), interval: durationSchema("Interval between recurring activations") }),
-  z.object({ kind: z.literal("cron"), expression: z.string().min(1), timezone: z.string().min(1).default("UTC") }),
+  z.object({ kind: z.literal("every"), interval: durationSchema("Interval between recurring activations"), misfire: misfireSchema }),
+  z.object({ kind: z.literal("cron"), expression: z.string().min(1), timezone: z.string().min(1).default("UTC"), misfire: misfireSchema }),
 ]);
 
 function toolSegment(value: string): string {
@@ -245,6 +253,7 @@ export function createInstalledApplicationTransmissionTools(
   for (const application of applications) {
     if (!installed.has(application.id)) continue;
     for (const transmission of application.transmissions ?? []) {
+      if (application.restrictions && !application.restrictions.transmissions?.includes(transmission.id)) continue;
       if (!transmission.outbound) continue;
       const routeIds = [...new Set(
         playbooks
@@ -275,13 +284,14 @@ export function createInstalledApplicationTransmissionTools(
         jsonSchema: outboundToolSchema(transmission, routeIds),
         ...(requiresPermission !== undefined
           ? {
-              requiresPermission: (input: { readonly routeId: string; readonly payload: unknown }) => {
+              requiresPermission: (input: { readonly routeId: string; readonly payload: unknown }): boolean | Promise<boolean> => {
                 if (routeIds.length > 0 && !routeIds.includes(input.routeId)) return false;
                 try {
                   const payload = Schema.decodeUnknownSync(transmission.outbound!.input)(input.payload);
-                  return typeof requiresPermission === "function"
-                    ? requiresPermission(payload)
-                    : requiresPermission;
+                  // A synchronous predicate stays synchronous. An async one's
+                  // promise is returned as is: a rejected policy check fails
+                  // the call instead of skipping the approval.
+                  return typeof requiresPermission === "function" ? requiresPermission(payload) : requiresPermission;
                 } catch {
                   // Malformed input is rejected by do(); it must not create an approval request first.
                   return false;
@@ -375,11 +385,71 @@ function success(command: FoundryCoreCommand) {
   };
 }
 
+/** An application as the transmit tool sees it: its id and the transmissions it owns. */
+interface OutboundOwner {
+  readonly id: string;
+  readonly transmissions?: ReadonlyArray<AnyFoundryTransmission>;
+}
+
+/**
+ * The outbound routes an instance's playbooks declare, each with the
+ * transmissions that could own it. A route may belong to a different
+ * transmission than the playbook that names it (a Slack message answered by
+ * email), and the route's own transmission is topology the agent never sees.
+ * So every outbound transmission of the directive's application, or of any
+ * application when it names none, is a candidate.
+ */
+function declaredOutbound(
+  playbooks: ReadonlyArray<AgentPlaybook>,
+  applications: ReadonlyArray<OutboundOwner>,
+): ReadonlyMap<string, ReadonlyArray<AnyFoundryTransmission>> {
+  const outboundOf = (owners: ReadonlyArray<OutboundOwner>) =>
+    owners.flatMap((application) => (application.transmissions ?? []).filter((transmission) => transmission.outbound));
+  const routes = new Map<string, Set<AnyFoundryTransmission>>();
+  for (const playbook of playbooks) {
+    if (playbook.enabled === false) continue;
+    for (const outbound of playbook.outbound ?? []) {
+      const owners = outbound.applicationId
+        ? applications.filter((application) => application.id === outbound.applicationId)
+        : applications;
+      const candidates = routes.get(outbound.routeId) ?? new Set<AnyFoundryTransmission>();
+      for (const transmission of outboundOf(owners)) candidates.add(transmission);
+      routes.set(outbound.routeId, candidates);
+    }
+  }
+  return new Map([...routes].map(([routeId, candidates]) => [routeId, [...candidates]]));
+}
+
+/**
+ * Whether a transmission asks before delivering this payload. A synchronous
+ * rule answers synchronously; an async one's promise is returned as is, so a
+ * rejected policy check fails the call instead of skipping the approval.
+ */
+function asksFirst(transmission: AnyFoundryTransmission, payload: unknown): boolean | Promise<boolean> {
+  const rule = transmission.outbound?.requiresPermission;
+  if (rule === undefined) return false;
+  if (typeof rule !== "function") return rule;
+  const decoded = Schema.decodeUnknownEither(transmission.outbound!.input)(payload);
+  if (Either.isRight(decoded)) return rule(decoded.right);
+  // Delivery decodes with the same schema, so a payload that fails here cannot
+  // be sent through this transmission. A schema that needs async work cannot be
+  // checked here, so it asks.
+  return ParseResult.ArrayFormatter.formatIssueSync(decoded.left.issue)
+    .some((issue) => issue._tag === "Forbidden");
+}
+
 /** Framework-owned orchestration tools. They emit commands for Foundry's runtime adapters. */
 export function createFoundryCoreTools(
   context: AgentAssemblyContext,
   desiredSchedules: Extract<FoundryCoreCommand, { readonly type: "schedule.sync" }>["schedules"] = [],
+  outbound: {
+    /** The playbooks resolved for this run. Default: the instance's stored ones. */
+    readonly playbooks?: ReadonlyArray<AgentPlaybook>;
+    /** The definition's applications, so the approval rule of a route's transmission applies. */
+    readonly applications?: ReadonlyArray<OutboundOwner>;
+  } = {},
 ): ReadonlyArray<GloveFoldArgs<any>> {
+  const routes = declaredOutbound(outbound.playbooks ?? context.agentInstance.playbooks, outbound.applications ?? []);
   const emit = (command: FoundryCoreCommand) => {
     context.controls.commands.push(command);
     context.controls.emit({ type: FOUNDRY_CORE_COMMAND_EVENT, data: command });
@@ -663,7 +733,22 @@ export function createFoundryCoreTools(
         routeId: z.string(),
         payload: z.unknown(),
       }),
+      // The route's transmission decides, as for its application's send tool. When
+      // more than one could own the route, any that would ask makes this ask.
+      requiresPermission: (input: { readonly routeId: string; readonly payload: unknown }): boolean | Promise<boolean> => {
+        const answers = (routes.get(input.routeId) ?? []).map((transmission) => asksFirst(transmission, input.payload));
+        if (answers.some((answer) => answer === true)) return true;
+        const pending = answers.filter((answer): answer is Promise<boolean> => typeof answer !== "boolean");
+        return pending.length ? Promise.all(pending).then((all) => all.some(Boolean)) : false;
+      },
       async do(input) {
+        if (!routes.has(input.routeId)) {
+          return {
+            status: "error" as const,
+            data: null,
+            message: `Route "${input.routeId}" is not declared by this agent's playbooks.`,
+          };
+        }
         const command: Extract<FoundryCoreCommand, { readonly type: "transmit" }> = {
           id: commandId(),
           type: "transmit",

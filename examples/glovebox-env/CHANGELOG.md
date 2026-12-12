@@ -1,5 +1,92 @@
 # glovebox-env-example
 
+## 0.0.14
+
+### Patch Changes
+
+- Updated dependencies [[`485efed`](https://github.com/porkytheblack/glove/commit/485efedad7f2126da72bd6b5115cadb0e8a8ae6b), [`98b8e00`](https://github.com/porkytheblack/glove/commit/98b8e00ce658d7ce270380523cf7cdf6ebf07f9a)]:
+  - glove-core@4.10.0
+  - glove-working-environment@0.8.0
+  - glovebox-core@0.6.13
+
+## 0.0.13
+
+### Patch Changes
+
+- Updated dependencies [[`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810)]:
+  - glove-core@4.9.0
+  - glove-working-environment@0.8.0
+  - glovebox-core@0.6.12
+  - glove-env-documents@3.0.0
+  - glove-env-motion@3.0.0
+  - glove-env-render@3.0.0
+
+## 0.0.12
+
+### Patch Changes
+
+- Updated dependencies [[`f72b9b4`](https://github.com/porkytheblack/glove/commit/f72b9b4ac749ca4f9098940a2c96c7878d1bdc60)]:
+  - glove-core@4.8.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.11
+
+## 0.0.11
+
+### Patch Changes
+
+- Updated dependencies [[`dbc7e0f`](https://github.com/porkytheblack/glove/commit/dbc7e0fcb44cd1ee57d389a83c92b00fd6d9be3c), [`d51fc4b`](https://github.com/porkytheblack/glove/commit/d51fc4ba6f775960ee09825b15b5b9ff81e36599), [`5b24bf7`](https://github.com/porkytheblack/glove/commit/5b24bf7b559684fb28c18c231e67014b167842a3)]:
+  - glove-core@4.7.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.10
+
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [[`ca88985`](https://github.com/porkytheblack/glove/commit/ca8898526d5baeabe0469921658977451dab921c), [`ca88985`](https://github.com/porkytheblack/glove/commit/ca8898526d5baeabe0469921658977451dab921c)]:
+  - glove-core@4.6.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.9
+
+## 0.0.9
+
+### Patch Changes
+
+- Updated dependencies [[`6f04d7e`](https://github.com/porkytheblack/glove/commit/6f04d7e1db19b30676254753c6a2a68c04d427cb)]:
+  - glove-core@4.5.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.8
+
+## 0.0.8
+
+### Patch Changes
+
+- Updated dependencies [[`d1d9508`](https://github.com/porkytheblack/glove/commit/d1d95086ce5738619e3eddaa66dfbd1abfe4d2e1), [`c6f6cb4`](https://github.com/porkytheblack/glove/commit/c6f6cb4bb1c81357ca16f9fa043890cc0a9ff325)]:
+  - glove-core@4.4.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.7
+
+## 0.0.7
+
+### Patch Changes
+
+- Updated dependencies [[`109e40d`](https://github.com/porkytheblack/glove/commit/109e40dddafe3bfe1ac2dd113ca325f440613ad8)]:
+  - glove-core@4.3.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.6
+
+## 0.0.6
+
+### Patch Changes
+
+- Updated dependencies [[`0fb8e0b`](https://github.com/porkytheblack/glove/commit/0fb8e0b8725cbf09e283c00438f2b35dc5faab5b), [`653c3f5`](https://github.com/porkytheblack/glove/commit/653c3f54c231675da30afe62725d53e2855261a9), [`331ce80`](https://github.com/porkytheblack/glove/commit/331ce80da3eb0a4b313311d6628a87299b209cc4)]:
+  - glove-core@4.2.0
+  - glove-working-environment@0.7.0
+  - glovebox-core@0.6.5
+  - glove-env-documents@2.0.0
+  - glove-env-motion@2.0.0
+  - glove-env-render@2.0.0
+
 ## 0.0.5
 
 ### Patch Changes

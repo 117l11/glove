@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/working-environment");
 
 const tableWrapStyle: React.CSSProperties = {
   overflowX: "auto",
@@ -200,6 +203,15 @@ const files = await env.export("/out/**");              // door out`}
         <code>history</code>. Every script is validated at write time — it must{" "}
         <code>export default async function (args)</code>, and its imports must
         resolve — so a broken script is caught before a run is spent on it.
+      </p>
+
+      <p>
+        <code>mountWorkingEnvironment</code> takes <code>include(verb, ctx)</code>{" "}
+        and <code>filter(verbs, ctx)</code> to choose, before every model
+        request, which verbs that request is offered: say, no <code>rm</code>{" "}
+        or <code>mv</code> until the user has asked for a cleanup. With neither,
+        every verb is offered. Names carry the <code>toolPrefix</code> when you
+        set one. See <a href="/docs/per-request">Per-request tools</a>.
       </p>
 
       <p>
@@ -956,6 +968,17 @@ const nextConfig: NextConfig = {
       {/* ================================================================== */}
       {/* RELATED                                                            */}
       {/* ================================================================== */}
+      <h2 id="classifier">Classifiers in scripts</h2>
+      <p>
+        Add <code>classifierEnv(jev())</code> from{" "}
+        <code>glove-classifier/env</code> to <code>stdlib</code> and scripts can{" "}
+        <code>import &#123; many, is, pick &#125; from &apos;env:classifier&apos;</code>.
+        A script can judge every email in <code>/inbox</code> in one parallel call
+        and return the few that matter, so the agent reads three messages instead
+        of four hundred. The module ships a <code>classifier-triage</code> skill.
+        See <a href="/docs/classifier#code">Classifier Models</a>.
+      </p>
+
       <h2 id="related">Related</h2>
       <p>
         For a stateless-per-call surface over a fixed set of capabilities, see{" "}

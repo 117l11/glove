@@ -1,8 +1,32 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
-import { Effect } from "effect";
+import { Effect, Layer, Ref, Schema } from "effect";
 import type { EnvSnapshot } from "glove-working-environment";
+import type { FoundryApproval } from "./approval.js";
+import {
+  AgentBinding as AgentBindingSchema,
+  BindingNotFound,
+  Route as RouteSchema,
+  RouteNotFound,
+  type AgentBinding,
+  type Route,
+} from "./domain.js";
+import { TopologyStore } from "./services.js";
+import {
+  assertEventReceipt,
+  matchesReceiptFilter,
+  type FoundryEventReceipt,
+  type FoundryEventReceiptFilter,
+} from "./event-receipts.js";
+import {
+  assertScheduleOccurrence,
+  compareOccurrences,
+  matchesOccurrenceFilter,
+  prunableOccurrences,
+  type FoundryScheduleOccurrence,
+  type FoundryScheduleOccurrenceFilter,
+} from "./schedule-occurrences.js";
 import {
   createAgentInstance,
   reconstructAgentInstance,
@@ -12,6 +36,7 @@ import {
   type FoundryActivationRecord,
   type FoundryDataAdapter,
   type FoundryWorkingEnvironmentSnapshotOwner,
+  type FoundryPendingInbound,
   type InboundDeliveryClaim,
   type ProvisionAgentOptions,
   type SharedInboxItem,
@@ -33,7 +58,12 @@ interface FileFoundryState {
   agents: AgentInstance[];
   subscriptions: PlaybookSubscription[];
   inboundDeliveries: InboundDeliveryClaim[];
+  events: import("./event-delivery.js").FoundryEventRecord[];
+  pendingInbound: FoundryPendingInbound[];
+  approvals: FoundryApproval[];
   activations: FoundryActivationRecord[];
+  occurrences: FoundryScheduleOccurrence[];
+  receipts: FoundryEventReceipt[];
   conversations: Conversation[];
   workspaceEntries: WorkspaceEntry[];
   workingEnvironments: PersistedWorkingEnvironment[];
@@ -63,7 +93,12 @@ function emptyState(environment: ReadonlyArray<EnvironmentValue>): FileFoundrySt
     agents: [],
     subscriptions: [],
     inboundDeliveries: [],
+    events: [],
+    pendingInbound: [],
+    approvals: [],
     activations: [],
+    occurrences: [],
+    receipts: [],
     conversations: [],
     workspaceEntries: [],
     workingEnvironments: [],
@@ -116,7 +151,7 @@ export class FileFoundryDataAdapter implements FoundryDataAdapter {
   private readonly lockFile: string;
   private readonly lockTimeoutMs: number;
   private readonly staleLockMs: number;
-  private readonly seeds: Omit<FileFoundryState, "version" | "inboundDeliveries" | "workspaceEntries" | "workingEnvironments" | "inbox" | "tasks">;
+  private readonly seeds: Omit<FileFoundryState, "events" | "occurrences" | "receipts" | "version" | "inboundDeliveries" | "pendingInbound" | "approvals" | "workspaceEntries" | "workingEnvironments" | "inbox" | "tasks">;
   private initialized: Promise<void> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -188,7 +223,12 @@ export class FileFoundryDataAdapter implements FoundryDataAdapter {
         agents: parsed.agents ?? [],
         subscriptions: parsed.subscriptions ?? [],
         inboundDeliveries: parsed.inboundDeliveries ?? [],
+        events: parsed.events ?? [],
+        pendingInbound: parsed.pendingInbound ?? [],
+        approvals: parsed.approvals ?? [],
         activations: parsed.activations ?? [],
+        occurrences: parsed.occurrences ?? [],
+        receipts: parsed.receipts ?? [],
         conversations: parsed.conversations ?? [],
         workspaceEntries: parsed.workspaceEntries ?? [],
         workingEnvironments: parsed.workingEnvironments ?? [],
@@ -292,12 +332,34 @@ export class FileFoundryDataAdapter implements FoundryDataAdapter {
     return this.mutate((state) => {
       const existing = state.agents.find((agent) => agent.provisioningKey === input.provisioningKey);
       if (existing) return reconstructAgentInstance(existing);
+      if (input.id && state.agents.some((agent) => agent.id === input.id)) throw new Error(`Agent instance "${input.id}" already exists with another provisioning key.`);
       const created = createAgentInstance(input.definitionId, {
         ...input,
         id: input.id ?? `agent_${randomUUID()}`,
       }, input.provisioningKey);
       state.agents.push(structuredClone(created));
       return created;
+    });
+  }); }
+
+  purgeAgentData(agentId: string) { return effect(async () => {
+    await this.ensureInitialized();
+    await this.mutate((state) => {
+      const agent = state.agents.find((item) => item.id === agentId);
+      if (!agent?.durableSubagent || agent.durableSubagent.status !== "archived") throw new Error("Only archived durable workers can be purged.");
+      const ids = new Set(state.conversations.filter((item) => item.agentId === agentId).map((item) => item.id));
+      state.events = state.events.filter((item) => item.target.agentId !== agentId);
+      state.pendingInbound = state.pendingInbound.filter((item) => item.request.agentId !== agentId);
+      state.approvals = state.approvals.filter((item) => item.agentId !== agentId);
+      state.activations = state.activations.filter((item) => item.agentId !== agentId);
+      state.occurrences = state.occurrences.filter((item) => item.agentId !== agentId);
+      state.receipts = state.receipts.filter((item) => item.agentId !== agentId);
+      state.conversations = state.conversations.filter((item) => item.agentId !== agentId);
+      state.workingEnvironments = state.workingEnvironments.filter((item) => item.owner.agentId !== agentId);
+      state.inbox = state.inbox.filter((item) => item.agentId !== agentId && !ids.has(item.conversationId ?? ""));
+      state.tasks = state.tasks.filter((item) => item.agentId !== agentId && !ids.has(item.conversationId ?? ""));
+      state.environment = state.environment.filter((item) => item.scope === "workspace" || (item.agentId !== agentId && !ids.has(item.conversationId ?? "")));
+      replaceById(state.agents, { ...agent, context: {}, installations: [], playbooks: [], durableSubagent: { ...agent.durableSubagent, status: "purged" }, updatedAt: new Date().toISOString() });
     });
   }); }
 
@@ -356,6 +418,97 @@ export class FileFoundryDataAdapter implements FoundryDataAdapter {
       });
     });
   }); }
+
+  claimEvent(record: import("./event-delivery.js").FoundryEventRecord) { return effect(async () => {
+    await this.ensureInitialized();
+    return this.mutate((state) => {
+      if (state.agents.some((agent) => agent.id === record.target.agentId && agent.durableSubagent?.status === "purged")) throw new Error("Cannot deliver an event to a purged worker.");
+      if (state.events.some((item) => item.id === record.id)) return false;
+      state.events.push(structuredClone(record)); return true;
+    });
+  }); }
+  putEvent(record: import("./event-delivery.js").FoundryEventRecord) { return effect(async () => {
+    await this.ensureInitialized();
+    await this.mutate((state) => {
+      if (state.agents.some((agent) => agent.id === record.target.agentId && agent.durableSubagent?.status === "purged")) return;
+      replaceById(state.events, record);
+    });
+  }); }
+  listEvents() { return effect(async () => structuredClone((await this.snapshot()).events)); }
+
+  claimEventReceipt(receipt: FoundryEventReceipt) { return effect(async () => {
+    assertEventReceipt(receipt);
+    await this.ensureInitialized();
+    return this.mutate((state) => {
+      if (state.receipts.some((item) => item.id === receipt.id)) return false;
+      state.receipts.push(structuredClone(receipt));
+      return true;
+    });
+  }); }
+  putEventReceipt(receipt: FoundryEventReceipt) { return effect(async () => {
+    assertEventReceipt(receipt);
+    await this.ensureInitialized();
+    await this.mutate((state) => { replaceById(state.receipts, receipt); });
+  }); }
+  getEventReceipt(id: string) { return effect(async () =>
+    structuredClone((await this.snapshot()).receipts.find((item) => item.id === id) ?? null)); }
+  listEventReceipts(filter?: FoundryEventReceiptFilter) { return effect(async () =>
+    structuredClone((await this.snapshot()).receipts.filter((item) => matchesReceiptFilter(item, filter)))); }
+  claimScheduleOccurrence(occurrence: FoundryScheduleOccurrence) { return effect(async () => {
+    assertScheduleOccurrence(occurrence);
+    await this.ensureInitialized();
+    return this.mutate((state) => {
+      if (state.occurrences.some((item) => item.id === occurrence.id)) return false;
+      state.occurrences.push(structuredClone(occurrence));
+      return true;
+    });
+  }); }
+  putScheduleOccurrence(occurrence: FoundryScheduleOccurrence) { return effect(async () => {
+    assertScheduleOccurrence(occurrence);
+    await this.ensureInitialized();
+    await this.mutate((state) => {
+      replaceById(state.occurrences, occurrence);
+      const drop = new Set(prunableOccurrences(state.occurrences, occurrence.activationId));
+      if (drop.size) state.occurrences = state.occurrences.filter((item) => !drop.has(item.id));
+    });
+  }); }
+  getScheduleOccurrence(id: string) { return effect(async () =>
+    structuredClone((await this.snapshot()).occurrences.find((item) => item.id === id) ?? null)); }
+  listScheduleOccurrences(filter?: FoundryScheduleOccurrenceFilter) { return effect(async () =>
+    structuredClone((await this.snapshot()).occurrences
+      .filter((item) => matchesOccurrenceFilter(item, filter))
+      .sort(compareOccurrences))); }
+
+  putPendingInbound(record: FoundryPendingInbound) { return effect(async () => {
+    await this.ensureInitialized();
+    await this.mutate((state) => {
+      state.pendingInbound = [
+        ...state.pendingInbound.filter((item) => item.id !== record.id),
+        structuredClone(record),
+      ];
+    });
+  }); }
+
+  deletePendingInbound(id: string) { return effect(async () => {
+    await this.ensureInitialized();
+    await this.mutate((state) => {
+      state.pendingInbound = state.pendingInbound.filter((item) => item.id !== id);
+    });
+  }); }
+
+  listPendingInbound() { return effect(async () =>
+    structuredClone((await this.snapshot()).pendingInbound)); }
+
+  putApproval(approval: FoundryApproval) { return effect(async () => {
+    await this.ensureInitialized();
+    await this.mutate((state) => { replaceById(state.approvals, structuredClone(approval)); });
+  }); }
+
+  getApproval(id: string) { return effect(async () =>
+    structuredClone((await this.snapshot()).approvals.find((item) => item.id === id) ?? null)); }
+
+  listApprovals() { return effect(async () =>
+    structuredClone((await this.snapshot()).approvals)); }
 
   releaseInboundDelivery(key: string) { return effect(async () => {
     await this.ensureInitialized();
@@ -459,4 +612,99 @@ export class FileFoundryDataAdapter implements FoundryDataAdapter {
         (item.scope === "conversation" && item.conversationId === scope.conversationId)),
     )));
   }
+}
+
+interface FileTopologyState {
+  readonly version: 1;
+  routes: Route[];
+  bindings: AgentBinding[];
+}
+
+/**
+ * Keep routes and bindings in one JSON file, so topology an application writes
+ * at runtime (a person connecting an app) survives a restart on a single host.
+ * Only the control process holds it; writes are serialized and committed by
+ * atomic rename. Use a database-backed TopologyStore when several hosts share
+ * one topology.
+ */
+export function fileTopologyStore(file: string): Layer.Layer<TopologyStore> {
+  return Layer.effect(TopologyStore, Effect.gen(function* () {
+    const loaded = yield* Effect.promise(async (): Promise<FileTopologyState> => {
+      try {
+        const parsed = JSON.parse(await readFile(file, "utf8")) as Partial<FileTopologyState>;
+        return {
+          version: 1,
+          routes: (parsed.routes ?? []).map((route) => Schema.decodeUnknownSync(RouteSchema)(route)),
+          bindings: (parsed.bindings ?? []).map((binding) => Schema.decodeUnknownSync(AgentBindingSchema)(binding)),
+        };
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, routes: [], bindings: [] };
+        throw cause;
+      }
+    });
+    const state = yield* Ref.make(loaded);
+    const lock = yield* Effect.makeSemaphore(1);
+    const commit = (next: FileTopologyState) => Effect.promise(async () => {
+      await mkdir(dirname(file), { recursive: true });
+      const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+      const handle = await open(temporary, "wx", 0o600);
+      try {
+        await handle.writeFile(`${JSON.stringify(next, null, 2)}\n`, "utf8");
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      try {
+        await rename(temporary, file);
+      } catch (cause) {
+        try { await unlink(temporary); } catch { /* Preserve the commit failure. */ }
+        throw cause;
+      }
+    });
+    const update = <A>(change: (current: FileTopologyState) => readonly [A, FileTopologyState | undefined]) =>
+      lock.withPermits(1)(Effect.gen(function* () {
+        const [result, next] = change(yield* Ref.get(state));
+        if (next) {
+          yield* commit(next);
+          yield* Ref.set(state, next);
+        }
+        return result;
+      }));
+    const withRoutes = (current: FileTopologyState, routes: Route[]) => ({ ...current, routes });
+    const withBindings = (current: FileTopologyState, bindings: AgentBinding[]) => ({ ...current, bindings });
+
+    return {
+      getRoute: (id) => Ref.get(state).pipe(Effect.flatMap((current) => {
+        const route = current.routes.find((candidate) => candidate.id === id);
+        return route ? Effect.succeed(route) : Effect.fail(new RouteNotFound({ routeId: id }));
+      })),
+      listRoutes: (filter = {}) => Ref.get(state).pipe(Effect.map((current) => current.routes.filter((route) =>
+        (filter.transmissionId === undefined || route.transmissionId === filter.transmissionId) &&
+        (filter.accountId === undefined || route.accountId === filter.accountId) &&
+        (filter.direction === undefined || route.direction === filter.direction) &&
+        (filter.enabled === undefined || route.enabled === filter.enabled)))),
+      putRoute: (route) => update((current) =>
+        [route, withRoutes(current, [...current.routes.filter((candidate) => candidate.id !== route.id), route])] as const),
+      removeRoute: (id) => update((current) => current.routes.some((route) => route.id === id)
+        ? [true, withRoutes(current, current.routes.filter((route) => route.id !== id))] as const
+        : [false, undefined] as const).pipe(
+        Effect.flatMap((removed) => removed ? Effect.void : Effect.fail(new RouteNotFound({ routeId: id })))),
+      getBinding: (id) => Ref.get(state).pipe(Effect.flatMap((current) => {
+        const binding = current.bindings.find((candidate) => candidate.id === id);
+        return binding ? Effect.succeed(binding) : Effect.fail(new BindingNotFound({ bindingId: id }));
+      })),
+      listBindings: (filter = {}) => Ref.get(state).pipe(Effect.map((current) => current.bindings.filter((binding) =>
+        (filter.agentId === undefined || binding.agentId === filter.agentId) &&
+        (filter.transmissionId === undefined || binding.transmissionId === filter.transmissionId) &&
+        (filter.accountId === undefined || binding.accountId === filter.accountId) &&
+        (filter.routeId === undefined || binding.routeId === filter.routeId) &&
+        (filter.enabled === undefined || binding.enabled === filter.enabled)))),
+      putBinding: (binding) => update((current) =>
+        [binding, withBindings(current, [...current.bindings.filter((candidate) => candidate.id !== binding.id), binding])] as const),
+      removeBinding: (id) => update((current) => current.bindings.some((binding) => binding.id === id)
+        ? [true, withBindings(current, current.bindings.filter((binding) => binding.id !== id))] as const
+        : [false, undefined] as const).pipe(
+        Effect.flatMap((removed) => removed ? Effect.void : Effect.fail(new BindingNotFound({ bindingId: id })))),
+    };
+  }));
 }

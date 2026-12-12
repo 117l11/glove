@@ -1,6 +1,6 @@
 {
   "name": "glove-foundry",
-  "version": "0.4.1",
+  "version": "0.14.1",
   "description": "An Effect-native, file-routed framework for typed, observable Glove agent applications",
   "type": "module",
   "license": "MIT",
@@ -35,7 +35,15 @@
       "types": "./dist/eslint.d.ts",
       "import": "./dist/eslint.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./station": {
+      "types": "./dist/station.d.ts",
+      "import": "./dist/station.js"
+    },
+    "./voice": {
+      "types": "./dist/voice.d.ts",
+      "import": "./dist/voice.js"
+    }
   },
   "files": [
     "dist",
@@ -59,7 +67,7 @@
     "agent-applications"
   ],
   "engines": {
-    "node": ">=20.12.0"
+    "node": ">=22"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.0",
@@ -72,15 +80,23 @@
     "glove-memory": "workspace:*",
     "glove-mesh": "workspace:*",
     "glove-python": "workspace:*",
+    "glove-voice-s2s": "workspace:*",
     "glove-working-environment": "workspace:*",
-    "station-env": "^2.3.0",
-    "station-signal": "^2.3.0",
-    "station-schedules": "^2.3.0",
+    "station-env": "^3.0.0",
+    "station-signal": "^3.0.0",
+    "station-schedules": "^3.0.0",
     "tsx": "^4.21.0",
-    "zod": "^4.3.6"
+    "ws": "8.19.0",
+    "zod": "^4.3.6",
+    "station-daemon": "^3.0.0",
+    "station-client": "^3.0.0",
+    "station-beacon": "^3.0.0",
+    "station-broadcast": "^3.0.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@types/node": "^25.2.3",
+    "@types/ws": "8.18.1",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3"
   },

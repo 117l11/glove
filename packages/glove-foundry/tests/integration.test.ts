@@ -89,6 +89,31 @@ test("Foundry delegates HTTP authorization without retaining credentials", async
   }
 });
 
+test("Foundry health answers 503 when a subsystem is down", async () => {
+  const runtime = await FoundryRuntime.discover({ rootDir, agentsDir });
+  const server = new FoundryServer(runtime, { port: 0 });
+  await runtime.start();
+  const healthy = runtime.health.bind(runtime);
+  try {
+    const listening = await server.listen();
+    assert.equal((await fetch(`${listening.url}/health`)).status, 200);
+
+    runtime.health = async () => ({ ...(await healthy()), ok: false, activations: false });
+    const down = await fetch(`${listening.url}/health`);
+    assert.equal(down.status, 503);
+    assert.equal(((await down.json()) as { ok: boolean }).ok, false);
+    assert.equal((await fetch(`${listening.url}/health/detailed`)).status, 503);
+    // The typed client still returns the body instead of throwing.
+    const health = await createFoundryClient({ baseUrl: listening.url }).health();
+    assert.equal(health.ok, false);
+    assert.equal(health.activations, false);
+  } finally {
+    runtime.health = healthy;
+    await server.close();
+    await runtime.stop();
+  }
+});
+
 test("Foundry serves a typed run and a complete observable trace", async () => {
   const runtime = await FoundryRuntime.discover({
     rootDir,
@@ -137,7 +162,8 @@ test("Foundry serves a typed run and a complete observable trace", async () => {
     const conversation = await control.createConversation(agent.id, { id: "conversation-test" });
     const handle = await control.send(agent.id, conversation.id, "hello");
     const accepted = handle.initial;
-    assert.equal(accepted.status, "pending");
+    // The independent daemon can start a job before its receipt reaches the caller.
+    assert.ok(["pending", "running", "completed"].includes(accepted.status));
 
     const completed = await runtime.waitForRun<{ value: string }>(accepted.id, {
       pollMs: 25,
@@ -267,7 +293,7 @@ test("Foundry serves a typed run and a complete observable trace", async () => {
     assert.equal(controlRunResponse.status, 202);
     assert.match(controlRunResponse.headers.get("x-foundry-conversation-id") ?? "", /^control-/);
     const controlRun = (await controlRunResponse.json()) as { id: string; status: string };
-    assert.equal(controlRun.status, "pending");
+    assert.ok(["pending", "running", "completed"].includes(controlRun.status));
     const completedControlRun = await runtime.waitForRun<{ value: string }>(controlRun.id, {
       pollMs: 25,
       timeoutMs: 20_000,
@@ -345,12 +371,33 @@ test("Foundry serves a typed run and a complete observable trace", async () => {
     const events = (await eventsResponse.json()) as Array<{ type: string }>;
     assert.ok(events.some((event) => event.type === "run.completed"));
     assert.ok(events.some((event) => event.type === "agent.text_delta"));
+    const modelRequest = events.find((event) => event.type === "agent.model_request") as
+      | { category: string; data: { request_id: string; system_prompt: { text?: string }; messages: { added: unknown[] } } }
+      | undefined;
+    assert.ok(modelRequest, "each model call is recorded with what it was sent");
+    assert.equal(modelRequest.category, "model");
+    assert.equal(typeof modelRequest.data.system_prompt.text, "string");
+    assert.ok(modelRequest.data.messages.added.length > 0);
+    assert.ok(events.some((event) => event.type === "agent.model_request_end" && (event as unknown as { data: { request_id: string } }).data.request_id === modelRequest.data.request_id));
+    const afterResponse = await fetch(`${listening.url}/api/runs/${accepted.id}/events?after=${(events.at(-2) as unknown as { sequence: number }).sequence}`);
+    assert.equal(((await afterResponse.json()) as unknown[]).length, 1, "a run's events can be read incrementally");
     assert.ok(
       events.some(
         (event) => event.type === "agent.foundry.assembly.resolve.complete",
       ),
     );
     assert.ok(events.some((event) => event.type === "agent.test.lazy-tools"));
+    const composed = events.find((event) => event.type === "agent.foundry.assembly.composed") as
+      | { data: { steps: Array<{ step: string; tools: string[] }>; tools: string[] } }
+      | undefined;
+    assert.ok(composed, "the run records what it was assembled from");
+    const attributed = new Set(composed.data.steps.flatMap((step) => step.tools));
+    assert.ok(composed.data.tools.length > 0);
+    assert.deepEqual(composed.data.tools.filter((name) => !attributed.has(name)), [], "every tool is listed under the step that added it");
+    assert.ok(composed.data.steps.some((step) => step.step === "foundry-core" && step.tools.length > 0));
+    const types = events.map((event) => event.type);
+    assert.ok(types.indexOf("agent.foundry.assembly.composed") < types.indexOf("agent.turn_start"), "assembly is recorded before the first turn");
+    assert.ok(types.includes("agent.turn_end"));
 
     const streamAbort = new AbortController();
     const streamResponse = await fetch(
@@ -417,7 +464,12 @@ test("Foundry serves a typed run and a complete observable trace", async () => {
 
     const nestedInspector = await fetch(`${listening.url}/runs/${accepted.id}`);
     assert.equal(nestedInspector.status, 200);
-    assert.match(await nestedInspector.text(), /Observable event trace/);
+    const nestedPage = await nestedInspector.text();
+    // The run page is a DevTools-style workbench over the run's own events.
+    assert.match(nestedPage, /function renderRun\(id\)/);
+    assert.match(nestedPage, /function buildRunTrace\(events,run\)/);
+    assert.match(nestedPage, /\/api\/runs\/"\+encodeURIComponent\(id\)\+"\/events/);
+    assert.match(nestedPage, /\["network","Network","network"\]/);
 
     const activations = await control.activations();
     assert.deepEqual(activations, []);
@@ -652,6 +704,24 @@ test("Foundry serves validated topology without exposing account access referenc
     assert.equal(health.agents, 1);
     assert.equal(health.capabilities, 1);
     assert.equal(health.surfaces, 0);
+
+    // The HTTP installation surface keeps the account selection.
+    const reinstalled = await client.install(assistantInstance.id, {
+      kind: "application",
+      id: transportApp.id,
+      accountId: account.id,
+    });
+    assert.equal(reinstalled.installations.find((entry) => entry.id === transportApp.id)?.accountId, account.id);
+    assert.equal(
+      (await client.installations(assistantInstance.id)).find((entry) => entry.id === transportApp.id)?.accountId,
+      account.id,
+    );
+    const badAccount = await fetch(`${listening.url}/api/installations`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agentId: assistantInstance.id, kind: "application", id: transportApp.id, accountId: 42 }),
+    });
+    assert.equal(badAccount.status, 400);
 
     const grant = await client.resolveGrant({
       runId: Schema.decodeUnknownSync(

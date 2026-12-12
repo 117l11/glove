@@ -157,6 +157,13 @@ agent off — the energy path has to guess with a 250ms timer instead.
 says the sound stopped; the EOU model says whether you were finished. Its
 probability shapes the hold between `TURN_MIN_HOLD_MS` and `TURN_MAX_HOLD_MS`.
 
+**Scribe v3 Live** (the default STT model, `SCRIBE_MODEL`) adds a third
+opinion. It sends an end-of-turn probability with every partial, judged from the
+audio as well as the words, even though the engine keeps committing itself.
+`ProviderTurnDetector` folds it into the EOU decision: P ≥ 0.9 caps the hold at
+400ms, P < 0.2 raises it to at least 1500ms, anything in between leaves the EOU
+hold alone. `SCRIBE_TURN_SIGNAL=off` turns it off.
+
 If Silero fails to load the room says so in its logs and falls back to the
 energy VAD — worse, but serving.
 
@@ -206,7 +213,7 @@ cp .env.example .env.local     # provider keys + STATION_USERNAME / STATION_PASS
 pnpm install
 pnpm rebuild onnxruntime-node  # the neural VAD's native binary — see below
 
-pnpm start                     # 1. the backend → `station`
+pnpm start                     # 1. the backend → `stationd`
 pnpm key "web app" trigger read cancel      # 2. mint the app's only credential
 #    → paste the key into .env.local as STATION_API_KEY
 pnpm --filter glove-server-voice-web dev    # 3. the app you test in
@@ -237,13 +244,14 @@ boot without them, with no default. Its API can start and stop processes on the
 host, so an unauthenticated one is a remote-execution endpoint and a built-in
 default password is the same thing with extra steps.
 
-`station` reads `station.config.ts`, builds the signal runner from `signals/`,
-runs rooms and research jobs, and serves the dashboard. Nothing starts until the
+`stationd` reads `station.config.ts` and runs rooms and research jobs from
+`signals/`. Station 3 serves its dashboard as a separate process. Run
+`STATION_DAEMON_URL=http://localhost:4400 PORT=4401 npx station-dashboard@3`. Nothing starts until the
 app triggers a room.
 
 - **http://localhost:3000** — the app. Hit Connect: it claims a room, waits for
   it to come up, then streams your microphone to it.
-- **http://localhost:4400** — the dashboard. `/signals` and `/runs` carry both
+- **http://localhost:4401** — the dashboard (the daemon API remains on 4400). `/signals` and `/runs` carry both
   kinds of work: every call is a room run with a duration, an outcome and its
   logs, and every delegation shows its input, answer and attempts. `/env`
   manages the provider keys injected into runs.
@@ -292,7 +300,11 @@ and nothing else.
   buffer when told. The next turn tells the model exactly how much of the cut
   line the room actually heard.
 - **Switch speaker** in the dropdown and talk *about* Nova rather than to her.
-  She hears every line and decides for herself whether she was addressed.
+  She hears every line and decides for herself whether she was addressed. The
+  dropdown is a manual label for one shared mic. Scribe v3 Live can label
+  speakers itself (`diarize: true`), but the labels arrive after Scribe commits,
+  and this engine dispatches from the live partial before that, so the room
+  keeps the dropdown.
 - **Reload the page mid-conversation.** The room is the process, not the
   socket: you reattach to the same conversation with its history intact.
 - **Watch the pool.** Connect from several tabs; each triggers its own room run

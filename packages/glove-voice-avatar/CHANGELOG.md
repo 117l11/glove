@@ -1,5 +1,75 @@
 # glove-voice-avatar
 
+## 0.1.16
+
+### Patch Changes
+
+- Updated dependencies [[`485efed`](https://github.com/porkytheblack/glove/commit/485efedad7f2126da72bd6b5115cadb0e8a8ae6b), [`1f2dc14`](https://github.com/porkytheblack/glove/commit/1f2dc14da91d656c392f76e6529786d35fecab3a)]:
+  - glove-voice-s2s@0.6.0
+
+## 0.1.15
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.5.1
+
+## 0.1.14
+
+### Patch Changes
+
+- Updated dependencies [[`2377ca4`](https://github.com/porkytheblack/glove/commit/2377ca467bf8d723c6bd27e4ffe7780ed6aa97c9)]:
+  - glove-voice-s2s@0.5.0
+
+## 0.1.13
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.4.7
+
+## 0.1.12
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.4.6
+
+## 0.1.11
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.4.5
+
+## 0.1.10
+
+### Patch Changes
+
+- Updated dependencies [[`b9d4eda`](https://github.com/porkytheblack/glove/commit/b9d4eda4a932ed0b8502f0a1c3b41755990597db)]:
+  - glove-voice-s2s@0.4.4
+
+## 0.1.9
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.4.3
+
+## 0.1.8
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.4.2
+
+## 0.1.7
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-voice-s2s@0.4.1
+
 ## 0.1.6
 
 ### Patch Changes

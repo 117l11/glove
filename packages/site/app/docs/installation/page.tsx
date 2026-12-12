@@ -79,8 +79,9 @@ export default function InstallationPage() {
           <tr>
             <td>Voice</td>
             <td>
-              add <code>glove-voice</code>, or <code>glove-voice-s2s</code> for
-              realtime speech-to-speech
+              add <code>glove-voice</code>, <code>glove-voice-s2s</code> for
+              realtime speech-to-speech, or <code>glove-realtime</code> for the
+              whole agent on a realtime multimodal model
             </td>
           </tr>
         </tbody>
@@ -229,13 +230,12 @@ npm install glove-react glove-next zod`}
             </td>
           </tr>
           <tr>
-            <td>Maintain a legacy Glovebox container</td>
+            <td>Realtime agents: audio, text, images and video on a live session</td>
             <td>
-              <code>glovebox-core</code>, <code>glovebox-kit</code>,{" "}
-              <code>glovebox-client</code>
+              <code>glove-realtime</code>
             </td>
             <td>
-              <a href="/docs/glovebox">Glovebox (deprecated)</a>
+              <a href="/docs/realtime">Realtime Agents</a>
             </td>
           </tr>
         </tbody>
@@ -297,6 +297,17 @@ export const model = createAdapter({
             </td>
             <td>
               <code>OPENROUTER_API_KEY</code>
+            </td>
+            <td>
+              <code>anthropic/claude-sonnet-4</code>
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <code>vercel</code>
+            </td>
+            <td>
+              <code>AI_GATEWAY_API_KEY</code>
             </td>
             <td>
               <code>anthropic/claude-sonnet-4</code>

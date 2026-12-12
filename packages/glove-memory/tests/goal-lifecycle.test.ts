@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { Glove, Displaymanager, type ModelAdapter } from "glove-core";
+import { Glove, DisplayManager, type ModelAdapter } from "glove-core";
 import { GoalRunner, GoalHookError, GoalPostCommitError, type GoalHookContext, type GoalProgram } from "../src/goals";
 import { InMemoryGoalAdapter } from "../src/in-memory/goals";
 import { useGoalRunner } from "../src/tools/goals";
@@ -113,7 +113,7 @@ test("hook dispatch bookkeeping never changes the reviewed progress version", as
 });
 
 const model: ModelAdapter = { name: "idle", setSystemPrompt() {}, async prompt() { return { messages: [{ sender: "agent", text: "done" }], tokens_in: 0, tokens_out: 0 }; } };
-const makeGlove = (adapter = model) => new Glove({ model: adapter, displayManager: new Displaymanager(), systemPrompt: "Agent", compaction_config: { compaction_instructions: "Summarize" } }).build();
+const makeGlove = (adapter = model) => new Glove({ model: adapter, displayManager: new DisplayManager(), systemPrompt: "Agent", compaction_config: { compaction_instructions: "Summarize" } }).build();
 const unlockedTool = { name: "deliver", description: "Deliver the work", inputSchema: z.object({}), async do() { return { status: "success" as const, data: "Delivered" }; } };
 
 test("progression can fold tools and switch the runnable model within the active turn", async () => {
@@ -153,7 +153,7 @@ test("configure restores current capabilities to a new runnable without replayin
 test("a before-build host can derive the initial tool set from persisted progression", async () => {
   const adapter = new InMemoryGoalAdapter(); const runner = new GoalRunner(adapter, { scope });
   await runner.start(program()); await runner.update(completeIdentity);
-  const builder = new Glove({ model, displayManager: new Displaymanager(), systemPrompt: "Agent", compaction_config: { compaction_instructions: "Summarize" } });
+  const builder = new Glove({ model, displayManager: new DisplayManager(), systemPrompt: "Agent", compaction_config: { compaction_instructions: "Summarize" } });
   if ((await runner.status())?.activeGoal === "work") builder.fold(unlockedTool);
   assert.ok(builder.build().tools.some((tool) => tool.name === "deliver"));
 });
@@ -194,10 +194,10 @@ test("host instruction changes remain independent of all runtime context provide
   await runner.start(program()); await runner.update(completeIdentity);
   assert.equal(glove.getSystemPrompt(), "Entered: work");
   const context = (await glove.getRuntimeContext()).map(m => m.text).join("\n");
-  assert.match(context, /GOALS — intake \(version 2/);
+  assert.match(context, /<goals program="intake" version="2"/);
   assert.match(context, /FORM: pending answer/);
   assert.match(context, /CONTEXT: returning client/);
-  assert.equal(context.match(/GOALS —/g)?.length, 1);
+  assert.equal(context.match(/<goals /g)?.length, 1);
   removeForms();
   assert.doesNotMatch((await glove.getRuntimeContext()).map(m => m.text).join("\n"), /FORM: pending answer/);
   assert.equal(glove.getSystemPrompt(), "Entered: work");

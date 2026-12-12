@@ -148,7 +148,13 @@ export function geminiSchema(schema: unknown): Record<string, unknown> {
     } else if (key === "items") {
       out.items = geminiSchema(value);
     } else if (key === "anyOf" && Array.isArray(value)) {
-      out.anyOf = value.map((s) => geminiSchema(s));
+      // Zod writes `.nullable()` as anyOf [T, {type: "null"}]. Gemini has no
+      // null type; its way to say it is `nullable` on T.
+      const isNull = (s: unknown) => (s as { type?: unknown } | null)?.type === "null";
+      const rest = value.filter((s) => !isNull(s));
+      if (rest.length !== value.length) out.nullable = true;
+      if (rest.length === 1) Object.assign(out, geminiSchema(rest[0]), out.nullable ? { nullable: true } : {});
+      else out.anyOf = rest.map((s) => geminiSchema(s));
     } else if (key === "type" && Array.isArray(value)) {
       // JSON Schema's `["string", "null"]` union is Gemini's `nullable`.
       const types = value.filter((t) => t !== "null");
@@ -358,8 +364,11 @@ export class GeminiLiveAdapter extends EventEmitter<S2SEvents> implements S2SAda
     );
   }
 
-  injectText(text: string, opts?: { respond?: boolean }): void {
+  injectText(text: string, opts?: { respond?: boolean; role?: "user" | "system" }): void {
     if (!this.ws) return;
+    // Gemini Live has no system role for mid-session text: mark it instead,
+    // as session instruction patches already do.
+    if (opts?.role === "system") text = `[system] ${text}`;
     if (opts?.respond !== false) {
       // Gemini 3.1 Live accepts clientContent only for INITIAL history
       // seeding. Runtime text turns use realtimeInput.text; sending them as

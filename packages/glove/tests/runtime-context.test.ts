@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z } from "zod";
-import { Glove, MemoryStore, Displaymanager, type Message, type ModelAdapter } from "../src/index";
+import { Glove, MemoryStore, DisplayManager, type Message, type ModelAdapter } from "../src/index";
 
 function make(model: ModelAdapter) {
-  return new Glove({ model, displayManager: new Displaymanager(), systemPrompt: "Stable instructions", compaction_config: { compaction_instructions: "Summarize", max_turns: 5 } });
+  return new Glove({ model, displayManager: new DisplayManager(), systemPrompt: "Stable instructions", compaction_config: { compaction_instructions: "Summarize", max_turns: 5 } });
 }
 
 test("runtime context refreshes after tools at the input tail without changing the system or persisted prefix", async () => {
@@ -33,7 +33,8 @@ test("runtime context refreshes after tools at the input tail without changing t
   } });
   const agent = builder.build(store); const setterCalls = prompts.length;
   await agent.processRequest("Continue");
-  assert.equal(calls, 2); assert.equal(prompts.length, setterCalls);
+  // The adapter is primed before each call, always with the unchanged system prompt.
+  assert.equal(calls, 2); assert.deepEqual(prompts.slice(setterCalls), ["Stable instructions", "Stable instructions"]);
   assert.equal(agent.getSystemPrompt(), "Stable instructions");
   assert.deepEqual(traces.map(m => m[0].text), ["Goals: pending", "Goals: complete"]);
   assert.ok(snapshots[1].at(-2)?.tool_results?.length, "context follows a complete tool result, never splitting tool call/result pairs");
@@ -64,4 +65,31 @@ test("failed or aborted providers prevent a model call and receive cancellation"
   agent.addContextProvider(signal => { assert.equal(signal, controller.signal); controller.abort(new Error("cancelled")); return "stale"; });
   await assert.rejects(agent.processRequest("Read", controller.signal), /cancelled/); assert.equal(calls, 0);
   assert.equal(agent.getSystemPrompt(), "Stable instructions");
+});
+
+
+test("native content context is transient and telemetry omits media payloads", async () => {
+  const snapshots: Message[][] = [];
+  const traces: Message[][] = [];
+  const agent = make({ name: "media", setSystemPrompt() {}, async prompt(request) {
+    snapshots.push(structuredClone(request.messages));
+    return { messages: [{ sender: "agent", text: "Observed" }], tokens_in: 1, tokens_out: 1 };
+  } }).build();
+  agent.addContextProvider(() => "Pinned task");
+  const remove = agent.addContextProvider(() => [
+    { type: "text", text: "External observation" },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "private-image-bytes" } },
+    { type: "image", source: { type: "url", url: "https://example.com/private-signed-image" } },
+  ]);
+  agent.addSubscriber({ async record(type, data) {
+    if (type === "runtime_context") traces.push((data as { messages: Message[] }).messages);
+  } });
+  await agent.processRequest("Observe");
+  assert.equal(snapshots[0].at(-1)?.content?.[1].source?.data, "private-image-bytes");
+  assert.equal(snapshots[0].at(-2)?.text, "Pinned task");
+  assert.equal(traces[0].at(-1)?.content?.[1].text, "[image observation]");
+  assert.ok(!JSON.stringify(traces).includes("private-"));
+  assert.ok(!JSON.stringify(await agent.store.getMessages()).includes("External observation"));
+  remove();
+  assert.equal((await agent.getRuntimeContext()).length, 1);
 });

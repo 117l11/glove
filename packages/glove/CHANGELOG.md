@@ -1,5 +1,146 @@
 # glove-core
 
+## 4.10.0
+
+### Minor Changes
+
+- [#243](https://github.com/porkytheblack/glove/pull/243) [`98b8e00`](https://github.com/porkytheblack/glove/commit/98b8e00ce658d7ce270380523cf7cdf6ebf07f9a) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Deferred tools: fold a tool with `deferred: true` and its `do` runs when the turn ends instead of when the model calls it — for actions that must come after the reply, such as ending a call. The call's permission and input are checked when the model makes it, and the model is answered with an acknowledgement (a `ToolResult` with `deferred: true`) so it can finish its reply. Queued calls run in order after the final response, before `turn_end` and before `processRequest` resolves. What each did is saved to history as a `framework_context: "deferred_tools"` message (`deferred_tool_results` for hosts, escaped text for the model), so the next turn knows. A turn that is aborted or fails drops its queued calls and records that they did not run; a turn suspended at a deferred permission keeps them for `resumeToolCalls`, across a restart too. New `tool_use_deferred` event; a deferred call's `tool_use_start` and `tool_use_result` arrive when it runs. `addDeferredToolGate(gate)` on the runnable holds queued calls until a host says the reply has been delivered (a stream flushed, speech played); an abort while a gate waits drops the calls and the turn keeps its reply. `Executor.executeToolStack` takes a `deferral` argument (`{ queue }` to collect deferred calls, `{ settling: true }` to run collected ones); callers that omit it run deferred tools at once, as before. `deferredToolAcknowledgement` and `deferredToolResultsMessage` are exported for runtimes that run tools themselves.
+
+### Patch Changes
+
+- [#243](https://github.com/porkytheblack/glove/pull/243) [`485efed`](https://github.com/porkytheblack/glove/commit/485efedad7f2126da72bd6b5115cadb0e8a8ae6b) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Deferred tools: close the gaps a review found before the first release.
+
+  - **glove-core**: a queue rebuilt from history after a restart leaves out calls that already have a recorded outcome, so one cannot run twice. A suspended turn that is abandoned after a restart still gets its "did not run" report. A queued call is refused if its tool was replaced (`replaceTools`) after it was acknowledged, since the check it passed was for the old tool.
+  - **glove-voice**: if the reply's speech synthesis fails, the calls waiting on it are dropped instead of running after a goodbye nobody heard.
+  - **glove-realtime**: queued calls wait for the response to end (not only its speech), are dropped when that response fails, are not queued until their acknowledgement is ready to send, keep the order the model made them in, and stop when a call ahead of them ends the session.
+  - **glove-voice-s2s**: queued batches run one at a time, in order, and an interruption or `stop()` while one call runs drops the calls behind it.
+
+## 4.9.0
+
+### Minor Changes
+
+- [#240](https://github.com/porkytheblack/glove/pull/240) [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810) Thanks [@porkytheblack](https://github.com/porkytheblack)! - `model` and `compaction_config` take the value or a sync function that returns it. A model function is called before every model request (each turn, each step between tools, and compaction's summary request), and its adapter is given the system prompt first. `setModel` takes either form, and `glove.model` returns the function's current answer. A compaction config function is called each time a setting is read; `Observer` accepts one in place of the instructions and limits, and its setters still win. New exported types: `ModelSource`, `CompactionConfig`, `CompactionConfigSource`.
+
+- [#240](https://github.com/porkytheblack/glove/pull/240) [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Make `displayManager` optional in the Glove config: omitted, the agent gets a new `DisplayManager`. Rename the `Displaymanager` class to `DisplayManager`; the old name stays exported as a deprecated alias.
+
+- [#240](https://github.com/porkytheblack/glove/pull/240) [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Choose the tools each model request is offered. A folded tool's `include(tool, { messages, tools, signal })` decides whether it is offered, checked before every model call. A `group` (`ToolGroup`: `include` asked per tool, `filter` once over the set) selects a set of tools together — mounters build one from their options. `filterTools(filter)` on the builder narrows the whole surface last. A tool left out of a request is refused if the model calls it from that request's response. Each tool call also receives the selection context its request chose tools with, as `do`'s fifth argument (`Tool.run`'s fourth), so a tool can decide what it exposes per request. `glove.selectTools(tools, context)` runs the same selection over any list of tools, registered or not.
+
+### Patch Changes
+
+- [#240](https://github.com/porkytheblack/glove/pull/240) [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Gloves sharing one model adapter no longer send each other's system prompt. An adapter holds one prompt, and Glove used to set it only at construction and on `setSystemPrompt`, so a subagent built on its parent's adapter overwrote the parent's prompt, and concurrent runs on one adapter could swap prompts. Glove now gives the adapter its own prompt immediately before every request. Custom adapters must read the prompt synchronously when `prompt()` is called, before the first `await`, as the built-in adapters do.
+
+## 4.8.0
+
+### Minor Changes
+
+- [#224](https://github.com/porkytheblack/glove/pull/224) [`f72b9b4`](https://github.com/porkytheblack/glove/commit/f72b9b4ac749ca4f9098940a2c96c7878d1bdc60) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Subscribers see more of what an agent does, so an inspector can draw it without guessing:
+
+  - `turn_start` and `turn_end` bracket every turn: a request, queued events waking the agent, or a resumed tool step (`trigger`). `turn_end` has the status (`success`, `error`, `aborted`, or `suspended` at a deferred permission) and the duration. A subagent's turns arrive inside its parent's.
+  - `tool_use_start` fires when a tool actually starts running, after the calls ahead of it, its permission check and its input validation. `waited_ms` is how long the permission check and validation took, including waiting on a person. `tool_use` still fires when the model asks for the call.
+  - `text_delta`, `tool_use`, `model_response` and `model_response_complete` carry the `request_id` of the model request they belong to, for every subscriber.
+  - `subagent_invoked` and `subagent_completed` carry the `call_id` of the `glove_invoke_subagent` call that ran the subagent.
+  - `inbox_injected` reports resolved inbox items being saved to history (`ids`, `tags`, and `phase`: before a request's message or at a tool-step boundary).
+  - `event_received` has a `preview`: the start of the event's text, with media named.
+
+## 4.7.0
+
+### Minor Changes
+
+- [#200](https://github.com/porkytheblack/glove/pull/200) [`d51fc4b`](https://github.com/porkytheblack/glove/commit/d51fc4ba6f775960ee09825b15b5b9ff81e36599) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Glove reports what each model call is sent. Every call to the model adapter now emits two subscriber events:
+
+  - `model_request` carries `request_id`, `model`, `purpose` (`"turn"` or `"compaction"`), `system_prompt`, `messages` and `tools` (name, description and JSON Schema). These are exactly what the adapter receives, after tool-result summaries, with runtime context at the tail.
+  - `model_request_end` carries the same `request_id`, `duration_ms`, `status` (`success`, `error` or `aborted`), `error`, the response `messages` and the token counts. A failed call still ends its request, and the model's own error is the one that is thrown.
+
+  Both carry the whole conversation on every call. So they go only to subscribers that set `modelRequests: true`, and a subscriber that forwards every event to a socket or a log doesn't start sending prompts. The arrays are the request's own: read them, don't change them. `ModelRequestTool` is exported.
+
+- [#222](https://github.com/porkytheblack/glove/pull/222) [`5b24bf7`](https://github.com/porkytheblack/glove/commit/5b24bf7b559684fb28c18c231e67014b167842a3) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Durable, resumable approvals.
+
+  **glove-core.** A permission prompt can be deferred. A display manager that will not decide now throws `ToolPermissionDeferred` from `pushAndWait`. The turn stops at that tool call: calls before it in the same step keep their results, and no result is recorded for it or the calls after it. The request rejects with `TurnSuspended` (`deferral`, `completed`, `pending`). `glove.resumeToolCalls(signal?)` carries the turn on later: it runs the calls left without a result, with the decision the host saved through `store.setPermission`, then continues the loop. It returns `undefined` when the latest tool step has nothing pending or the conversation moved on. `Agent.pendingToolCalls()` reports what a resume would run. The permission prompt's input now includes `toolCallId`. `isToolPermissionDeferred` and `isTurnSuspended` work across copies of glove-core.
+
+  **glove-foundry.** Approvals are stored and outlive the run that asked.
+
+  - The data adapter keeps them: `putApproval`, `getApproval` and `listApprovals` (optional). `FileFoundryDataAdapter` and `MemoryFoundryDataAdapter` implement them. With these and the event journal, approvals are durable.
+  - The run waits `approvals.waitMs` (60 s by default) for a decision. If nobody decides, it suspends at that call: the run ends with `status: "suspended"` and `suspension: { kind: "approval", approvalId, toolName }`, and the conversation is free. The approval stays open for `approvals.expiresAfterMs` (7 days by default), through restarts.
+  - A decision made after the run suspended goes to the conversation as a durable event. The run that takes it resumes the turn at the waiting call: approved, it runs and its real result is saved; denied, it is refused. If the conversation moved on, the decision arrives as an event and the agent may call the tool again with the same input, which then runs or is refused without asking. A decision delivered twice does not run the call twice.
+  - Every approval has an address. `GET /api/approvals/:id` and `GET /v1/approvals/:id` return one; `client.approval(id)` reads it; the inspector shows it at `/approvals/:id`. `defineApplication({ approvals: { url } })` gives each approval a page in your app, kept as `approval.url`, so a message or an email can link straight to it.
+  - Cancelling or steering the run that asked cancels its open approvals. After a restart, open approvals are marked suspended and decisions not yet handed back are delivered.
+  - New fields on `FoundryApproval`: `toolCallId`, `url`, `suspendedAt`, `resumedAt`, `resumeRunId`, `settledInRun`. New events: `agent.foundry.approval.suspended`, `approval.resumed`.
+
+  Behaviour change: with the bundled adapters, an approval nobody answers no longer expires after 5 minutes with the call refused. The run suspends after 60 s and the approval stays open for 7 days. Set `approvals: { waitMs, expiresAfterMs }` to change either. A custom adapter without the approval methods keeps the old behaviour.
+
+### Patch Changes
+
+- [#200](https://github.com/porkytheblack/glove/pull/200) [`dbc7e0f`](https://github.com/porkytheblack/glove/commit/dbc7e0fcb44cd1ee57d389a83c92b00fd6d9be3c) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Compaction partway through a request keeps the request. The model sees nothing from before a compaction summary. So when compaction ran between a request's model calls, the request survived only as the summary's retelling of it, and a model could answer as if it had lost the thread. The summary now ends with the request, word for word. `Observer.runCompactionNow(current?)` and `tryCompaction(current?)` take it, and the agent loop passes the request it is working on. A compaction between requests is unchanged, and the request is still stored once, so a chat shows it once.
+
+## 4.6.0
+
+### Minor Changes
+
+- [#218](https://github.com/porkytheblack/glove/pull/218) [`ca88985`](https://github.com/porkytheblack/glove/commit/ca8898526d5baeabe0469921658977451dab921c) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Add owned durable subagents to defineAgent, with reusable definitions, explicit memory/tool/app inheritance, restricted app views, persistent two-way messaging, and delegation to durable workers. Add worker inspection, archive/resume/purge APIs, ownership-aware cleanup, and per-definition run time and concurrency limits.
+
+  Route messages, task starts, and task updates through a shared durable event journal with explicit agent/conversation targeting, wake/defer/expiry policies, restart recovery and retained deduplication receipts. Deliver through native runtime events without mesh inboxes; add an awaited Glove processEvents turn for durable hosts.
+
+  Preserve events cancelled before history persistence, and route deliveries and acknowledgment tracking through the final runnable returned by a custom build.
+
+### Patch Changes
+
+- [#218](https://github.com/porkytheblack/glove/pull/218) [`ca88985`](https://github.com/porkytheblack/glove/commit/ca8898526d5baeabe0469921658977451dab921c) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Normalize object-union tool schemas at OpenAI-compatible and OpenAI realtime provider boundaries. Preserve common root fields and constraints when merging branch properties into an object-shaped wire schema, including keys allowed by branch patternProperties, while retaining the original Zod discriminated-union validation in the executor. Custom realtime adapters keep the original schema; raw JSON Schema tools retain their existing pass-through validation behavior. This fixes OpenAI rejecting built-in Foundry tools such as schedule management.
+
+## 4.5.0
+
+### Minor Changes
+
+- [#210](https://github.com/porkytheblack/glove/pull/210) [`6f04d7e`](https://github.com/porkytheblack/glove/commit/6f04d7e1db19b30676254753c6a2a68c04d427cb) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Runnable members for runtimes that drive an agent without `processRequest`, such as realtime sessions:
+
+  - `prepareTurn(signal?)` is now public on `IGloveRunnable`. It runs the turn preparers (`addTurnPreparer`) on demand, so another runtime can run the same preparation (goal recovery, form preparation) at its own turn boundaries.
+  - `notifySubscribers(type, data)` delivers an event to the subscribers added with `addSubscriber`. Activity from another runtime, such as tool calls, transcripts and usage, then reaches the same subscribers a text turn does.
+  - `holdTurns({ signal?, onEvent? })` waits for the turns ahead and then holds the turn queue until `release()`. While it is held, requests and event wakes wait, and `emitEvent` queues events for the holder (`onEvent` hears each one) instead of waking the model. The returned `TurnHold` has `takeEvents(phase?)`, which returns the queued events as one formatted message, and `historyContext(signal?)`, which returns the `delivery: "history"` context a request would save, so the holding runtime can save it where it keeps the conversation. `release()` resolves once the queue is free.
+
+## 4.4.0
+
+### Minor Changes
+
+- [#211](https://github.com/porkytheblack/glove/pull/211) [`d1d9508`](https://github.com/porkytheblack/glove/commit/d1d95086ce5738619e3eddaa66dfbd1abfe4d2e1) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Context delivery modes, spontaneous events, and prompt-cache breakpoints that skip transient context.
+
+  - `addContextProvider(provider, { delivery, key })`. `"iteration"` (the default, unchanged) re-reads a provider before every model call and appends it at the input tail. `"request"` reads it once per request and freezes it just before the request's message, so the input is identical on every tool step. `"history"` saves it to history before the request's message, only when its value differs from the one it saved last. Saved values are wrapped in `<context key="…">`, which is how the last one is found again with any store. A provider that goes empty saves a `status="cleared"` marker once, and a value hidden by compaction is saved again. Text only. `getRuntimeContext(signal?, delivery?)` can read one kind.
+  - `emitEvent({ id, source, kind?, content, whenIdle?, expiresAt?, metadata? })` delivers what third parties report (another agent, a webhook, an app). While a turn runs, the event joins at the next tool-step boundary and is saved once after the tool results. While idle, the event policy wakes the agent (the event becomes the message of a turn of its own), defers it to just before the user's next message, or drops it. `notifyUserActivity()` tells the default policy the user is present, which makes it defer; deferred events wake the agent after `deferTimeoutMs` (60 s). Ids de-duplicate and `expiresAt` drops stale events. Events are rendered as escaped `<events><event …>` XML that labels them as external information. `new Glove({ events: { queue, policy, formatter, userActivityWindowMs, deferTimeoutMs } })` replaces any part; `MemoryEventQueue`, `defaultEventPolicy` and `defaultEventFormatter` are exported. Subscribers get `event_received`, `event_injected`, `event_dropped` and `event_wake_failed`.
+  - Turns run one at a time. Concurrent `processRequest` calls and event wakes queue in order, and a queued request can be aborted while it waits. Calling `processRequest` on the same Glove from inside one of its own tools now waits on itself.
+  - Inbox items resolved while the loop runs join at the next tool-step boundary instead of waiting for the next request.
+  - `Message.transient` marks model-only input (runtime snapshots, the blocking-inbox reminder). `promptCacheAnchors(messages)` picks the blocks that should carry conversation cache breakpoints. The Anthropic, Anthropic-compatible and Bedrock adapters now place them on the last saved block, plus one before request-frozen context, never on a transient one; before, the breakpoint sat on the runtime snapshot, so no later request could reuse the conversation cache. OpenAI-compatible and OpenRouter adapters skip the latest-turn breakpoint when that turn is transient (`applyOpenAICacheControl` takes a `latestTurn` argument).
+  - `addTurnPreparer(prepare)` runs work inside the turn queue before every request and every event wake (a throw fails that turn). Pre-turn work belongs here rather than in a `processRequest` wrapper, which wakes bypass.
+  - `requiresPermission` predicates may be async: `(input) => boolean | Promise<boolean>` is awaited. Synchronous predicates work as before.
+  - `AgentFrameworkHooks` is the new optional seventh argument of `Agent`.
+
+### Patch Changes
+
+- [#195](https://github.com/porkytheblack/glove/pull/195) [`c6f6cb4`](https://github.com/porkytheblack/glove/commit/c6f6cb4bb1c81357ca16f9fa043890cc0a9ff325) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Register `glove_post_to_inbox` when the store implements the inbox.
+
+  The docs, the agent skills and the coffee example have long said that a store with `getInboxItems`, `addInboxItem`, `updateInboxItem` and `getResolvedInboxItems` gives the agent the `glove_post_to_inbox` tool, the way task methods give it `glove_update_tasks`. Glove never registered it: `createInboxTool` was exported but nothing called it, so the model could not post inbox items. A Glove whose store implements all four methods (`MemoryStore` does) now registers the tool on construction and rebinds it to the store passed to `build`, exactly as the task tool does. Agents whose stores lack any of the four are unchanged.
+
+  Also corrects the Anthropic Haiku 3.5 id in the provider registry's model list (`claude-3-5-haiku-20241022`).
+
+## 4.3.0
+
+### Minor Changes
+
+- [#186](https://github.com/porkytheblack/glove/pull/186) [`109e40d`](https://github.com/porkytheblack/glove/commit/109e40dddafe3bfe1ac2dd113ca325f440613ad8) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Add the Vercel AI Gateway as a built-in provider. `createAdapter({ provider: "vercel", model: "anthropic/claude-sonnet-4" })` and `createChatHandler({ provider: "vercel" })` route through `https://ai-gateway.vercel.sh/v1` using `AI_GATEWAY_API_KEY`. Inside a Vercel deployment they fall back to the `VERCEL_OIDC_TOKEN` that Vercel injects. With `cache` enabled, `cache_control` breakpoints are placed at the message level, the shape the gateway documents, so they reach Anthropic models upstream.
+
+  `ProviderDef` gains an optional `fallbackEnvVars` list, and the new `resolveProviderApiKey(def)` helper reads `envVar` first, then each fallback in order.
+
+## 4.2.0
+
+### Minor Changes
+
+- [#184](https://github.com/porkytheblack/glove/pull/184) [`0fb8e0b`](https://github.com/porkytheblack/glove/commit/0fb8e0b8725cbf09e283c00438f2b35dc5faab5b) Thanks [@porkytheblack](https://github.com/porkytheblack)! - Add adapter-backed browser scripting and persistent sandbox mounts, with Station 3 as the first backend. These optional capabilities use the existing mount approach without adding browser, sandbox or Station dependencies to glove-core. Foundry adds generic mount cleanup registration and moves agent jobs into a separate managed Station daemon process. Foundry requires Node 22+; the capability mount entrypoint remains portable. The daemon remains local and managed by Foundry; external browser/sandbox workers retain their own lifecycles.
+
+  Add retained browser scopes, a portable UTF-8 sandbox writeText operation, and a general-purpose Foundry Operator example with real browser/server verification and illustrated site documentation.
+
+  Runtime context providers now accept portable native content parts as well as text. Browser mounts use this transient channel without accepting or replacing the agent model; media bytes and URLs are omitted from runtime-context telemetry.
+
+  Add optional application-level stationDaemon configuration. The managed Station can host browser and sandbox provider adapters alongside agent jobs, with one resource factory per daemon, private connection delivery, and startup/shutdown cleanup. Operator now uses this single-instance path.
+
+  Serialize scheduled activation transitions across daemon acknowledgements and asynchronous storage so pause, update and cancellation cannot be overwritten by stale dispatch or completion writes.
+
 ## 4.1.0
 
 ### Minor Changes

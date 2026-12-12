@@ -1,11 +1,16 @@
+import Link from "next/link";
 import { CodeBlock } from "@/components/code-block";
 
-export const metadata = { title: "Working environments" };
+export const metadata = {
+  title: "Working environments",
+  description:
+    "Give Foundry agents a persistent virtual filesystem, a JavaScript, Python or Lisp REPL, programmatic tool calling, and document and media adapters.",
+};
 
 export default function WorkingEnvironmentsPage() {
   return (
     <article className="docs-content">
-      <span className="foundry-doc-kicker">Give agents a world / 07</span>
+      <span className="foundry-doc-kicker">Give agents a world / Working environments</span>
       <h1>Working environments</h1>
       <p className="blog-lede">
         Mount a durable virtual filesystem and a request-scoped REPL when an agent needs
@@ -117,6 +122,41 @@ export function makerTree(instanceId: string) {
       <p>
         The next message may expose different functions. This is intentional: the REPL
         becomes a small task-specific computer, not a permanent catalog of every API.
+      </p>
+
+      <h3 id="app-functions">Installed apps as functions</h3>
+      <p>
+        <code>programmaticTools.select</code> also receives <code>apps</code>: each installed
+        app, with its live tools already named for code, grouped under the app and marked
+        read-only where its server says so. Select an app&apos;s reads and the agent writes{" "}
+        <code>gmail.search_threads(...)</code> or <code>linear.list_issues(...)</code> in one
+        program, with the REPL&apos;s discovery listing one server per app.
+        <code>keepDirect: false</code> takes the selected tools out of the model&apos;s tool list,
+        so a person with ten connected apps does not put ten catalogues in context.
+      </p>
+      <CodeBlock filename="agents/assistant/agent.ts (excerpt)" language="typescript" code={`repl: () => defineRepl({
+  language: "javascript",
+  session: JsSession.create(),
+  mount: { discovery: "auto" },
+  programmaticTools: {
+    // Reads only. Writes stay direct tools, so a person can see and approve them.
+    select: ({ apps }) => apps.flatMap((app) => app.tools.filter((tool) => tool.readOnly)),
+    keepDirect: false,
+  },
+}),`} />
+      <p>
+        Selected tools follow the agent&apos;s tool selection, request by request: a tool&apos;s
+        own <code>include</code>, its group&apos;s <code>filter</code> and the definition&apos;s{" "}
+        <code>filterTools</code>. Code can call a tool only in a request where the model would
+        be offered it, including a tool kept out of the direct list; otherwise the call fails
+        with &quot;… is not available in this request&quot;. When any selected tool could be
+        narrowed this way, the REPL discovers functions as it goes, so{" "}
+        <code>discovery: &quot;full&quot;</code> is refused.
+      </p>
+      <p>
+        A tool that needs approval always stays direct, whatever you select, and calling it
+        from code is refused. See{" "}
+        <Link href="/foundry/docs/capabilities#app-mcp">apps backed by an MCP server</Link>.
       </p>
 
       <h2 id="adapters">Add artifact capabilities</h2>

@@ -16,7 +16,7 @@ import {
 } from "./resources";
 import { useContext, type ContextEnableTarget } from "./context";
 import { useFormReader, type FormEnableTarget } from "./forms";
-import { selectFoldArgs, type MemoryToolOptions } from "./selection";
+import { groupFoldArgs, selectFoldArgs, type MemoryToolOptions } from "./selection";
 
 export * from "./entity";
 export * from "./episodic";
@@ -24,6 +24,7 @@ export * from "./resources";
 export {
   selectTools,
   selectFoldArgs,
+  groupFoldArgs,
   type ToolSelection,
   type MemoryToolOptions,
 } from "./selection";
@@ -52,7 +53,9 @@ export {
   buildContextTools,
   useContext,
   type ContextEnableTarget,
+  type UseContextOptions,
 } from "./context";
+export type { MemoryContextDelivery } from "./runtime-context";
 
 /**
  * Anything that exposes `glove-core`'s `fold` is sufficient for tool
@@ -74,7 +77,7 @@ function foldAll<G extends FoldTarget>(
   tools: Array<GloveFoldArgs<any>>,
   options?: MemoryToolOptions,
 ): G {
-  for (const tool of selectFoldArgs(tools, options?.tools)) {
+  for (const tool of groupFoldArgs(selectFoldArgs(tools, options?.tools), options)) {
     glove.fold(tool);
   }
   return glove;

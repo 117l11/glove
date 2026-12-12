@@ -1,6 +1,7 @@
 /** Framework-level execution policy. The underlying runner is deliberately private. */
 export interface FoundryExecutionConfig {
   readonly pollIntervalMs?: number;
+  /** @deprecated Station 3 daemon owns idle backoff; retained for source compatibility. */
   readonly idlePollIntervalMs?: number;
   readonly maxConcurrent?: number;
   readonly maxAttempts?: number;
@@ -30,6 +31,13 @@ export interface FoundryConfig {
   readonly execution?: FoundryExecutionConfig;
   readonly observability?: {
     readonly maxEvents?: number;
+    /**
+     * Record what each model request was sent: system prompt, messages,
+     * runtime context and tools, compactly. The inspector's Network and
+     * Context views read these. On by default; `false` leaves them out of
+     * `/api/events` for systems that must not keep prompts.
+     */
+    readonly modelRequests?: boolean;
   };
   readonly branding?: FoundryBrandingConfig;
   readonly strictFileRoutes?: boolean;

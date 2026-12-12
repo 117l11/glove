@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
+import { GloveLogo } from "@/components/glove-logo";
 import { foundrySections } from "@/lib/foundry-nav";
 
 export function FoundryDocsSidebar() {
@@ -17,16 +18,14 @@ export function FoundryDocsSidebar() {
         aria-label="Toggle Foundry navigation"
         aria-expanded={open}
       >
-        {open ? "✕" : "☰"}
+        <span aria-hidden="true">{open ? "✕" : "☰"}</span>
+        <span className="docs-sidebar-toggle-label">{open ? "Close" : "Foundry menu"}</span>
       </button>
       {open && <div className="docs-sidebar-backdrop" onClick={() => setOpen(false)} />}
       <aside className={`docs-sidebar foundry-sidebar${open ? " open" : ""}`}>
         <Link href="/foundry" className="foundry-sidebar-brand" onClick={() => setOpen(false)}>
-          <span className="foundry-mark" aria-hidden="true">F</span>
-          <span>
-            <strong>Glove Foundry</strong>
-            <small>Framework handbook</small>
-          </span>
+          <GloveLogo className="foundry-mark" />
+          <strong>Glove Foundry</strong>
         </Link>
         {foundrySections.map((section) => (
           <div key={section.title} className="docs-sidebar-section">
@@ -39,6 +38,7 @@ export function FoundryDocsSidebar() {
                 onClick={() => setOpen(false)}
               >
                 <span className="docs-sidebar-link-label">{item.label}</span>
+                {item.badge && <span className={`docs-badge ${item.badge}`}>{item.badge}</span>}
               </Link>
             ))}
           </div>

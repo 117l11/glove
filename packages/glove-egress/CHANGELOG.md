@@ -1,5 +1,68 @@
 # glove-egress
 
+## 0.2.13
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@4.0.1
+
+## 0.2.12
+
+### Patch Changes
+
+- Updated dependencies [[`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810)]:
+  - glove-scratchpad@4.0.0
+
+## 0.2.11
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.7
+
+## 0.2.10
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.6
+
+## 0.2.9
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.5
+
+## 0.2.8
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.4
+
+## 0.2.7
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.3
+
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.2
+
+## 0.2.5
+
+### Patch Changes
+
+- Updated dependencies []:
+  - glove-scratchpad@3.0.1
+
 ## 0.2.4
 
 ### Patch Changes

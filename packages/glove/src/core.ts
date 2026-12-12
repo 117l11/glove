@@ -1,6 +1,7 @@
 import { Effect, Either } from "effect";
 import z from "zod";
 import { splitAtLastCompaction, abortablePromise } from "./utils";
+import { escapeXml } from "./events";
 
 // call model
 // model may return tool call requests or text
@@ -15,14 +16,29 @@ import { splitAtLastCompaction, abortablePromise } from "./utils";
 /**
  * Discriminated union of all events that flow through the subscriber system.
  *
- * **Model events** (emitted by ModelAdapter during prompt execution):
+ * **Request events** (emitted by Glove around every model call, only to
+ * subscribers that set `modelRequests: true`):
+ * - `model_request` — What the model is about to receive: system prompt, messages, tools
+ * - `model_request_end` — How that request ended: duration, outcome, response, tokens
+ *
+ * **Turn events** (emitted by Glove around each turn, inside the turn queue):
+ * - `turn_start` — A turn began: a request, queued events waking the agent, or a resumed tool step
+ * - `turn_end` — It ended: `success`, `error`, `aborted`, or `suspended` at a deferred permission
+ *
+ * **Model events** (emitted by ModelAdapter during prompt execution, each
+ * tagged with the `request_id` of the request it belongs to):
  * - `text_delta` — Streaming text chunk from the model
  * - `tool_use` — Model is invoking a tool
  * - `model_response` — Complete model response (sync/non-streaming adapters)
  * - `model_response_complete` — Final model response after streaming completes
  *
  * **Executor events** (emitted during tool execution):
+ * - `tool_use_deferred` — A call to a `deferred` tool was queued until the turn ends
+ * - `tool_use_start` — A tool began running, after its permission check and input validation
  * - `tool_use_result` — Result of a tool execution (success, error, or aborted)
+ *
+ * **Context events** (emitted when something outside the loop joins history):
+ * - `inbox_injected` — Resolved inbox items were saved to history for the model to read
  *
  * **Observer events** (emitted during context compaction):
  * - `compaction_start` — Context compaction has begun
@@ -43,12 +59,79 @@ import { splitAtLastCompaction, abortablePromise } from "./utils";
  * of the run).
  */
 export type SubscriberEvent =
-  /** Resolved runtime snapshots, outside persisted history (also used by external runtimes). */
-  | { type: "runtime_context"; messages: Array<Message> }
-  | { type: "text_delta"; text: string }
-  | { type: "tool_use"; id: string; name: string; input: unknown }
-  | { type: "model_response"; text: string; tool_calls?: ToolCall[]; stop_reason?: string; tokens_in?: number; tokens_out?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
-  | { type: "model_response_complete"; text: string; tool_calls?: ToolCall[]; stop_reason?: string; tokens_in?: number; tokens_out?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+  /**
+   * Resolved runtime snapshots (also used by external runtimes). `delivery`
+   * names the providers that were read; it is absent for an unfiltered read.
+   */
+  | { type: "runtime_context"; messages: Array<Message>; delivery?: "iteration" | "request" | "history" }
+  /**
+   * A model request is about to be sent. `system_prompt`, `messages` and
+   * `tools` are exactly what the adapter receives, after tool-result
+   * summaries, with runtime context at the tail. The arrays are the request's
+   * own: read them, don't change them. `purpose` is "compaction" when the
+   * request summarises the conversation.
+   */
+  | {
+      type: "model_request";
+      request_id: string;
+      model: string;
+      purpose: "turn" | "compaction";
+      system_prompt: string;
+      messages: ReadonlyArray<Message>;
+      tools: ReadonlyArray<ModelRequestTool>;
+    }
+  /** The request with this `request_id` ended. `messages` is the model's response. */
+  | {
+      type: "model_request_end";
+      request_id: string;
+      model: string;
+      duration_ms: number;
+      status: "success" | "error" | "aborted";
+      error?: string;
+      messages?: ReadonlyArray<Message>;
+      tokens_in?: number;
+      tokens_out?: number;
+      cache_read_input_tokens?: number;
+      cache_creation_input_tokens?: number;
+    }
+  /**
+   * A turn began. `trigger` is what started it: `request` (`processRequest`),
+   * `events` (queued events waking the agent) or `resume` (`resumeToolCalls`).
+   * A subagent's turns arrive between its `subagent_invoked` and
+   * `subagent_completed`, so turns can nest.
+   */
+  | { type: "turn_start"; turn_id: string; trigger: TurnTrigger }
+  /**
+   * The turn with this `turn_id` ended. `suspended` means it stopped at a
+   * deferred permission and `resumeToolCalls` can carry it on.
+   */
+  | { type: "turn_end"; turn_id: string; trigger: TurnTrigger; status: "success" | "error" | "aborted" | "suspended"; duration_ms: number; error?: string }
+  /**
+   * Streamed events carry the `request_id` of the model request they belong
+   * to (the one `model_request` announced), so a consumer can tell which
+   * request a chunk came from and when its first token arrived.
+   */
+  | { type: "text_delta"; text: string; request_id?: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown; request_id?: string }
+  | { type: "model_response"; text: string; tool_calls?: ToolCall[]; stop_reason?: string; tokens_in?: number; tokens_out?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; request_id?: string }
+  | { type: "model_response_complete"; text: string; tool_calls?: ToolCall[]; stop_reason?: string; tokens_in?: number; tokens_out?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; request_id?: string }
+  /**
+   * A tool began running. `tool_use` fires when the model asks for a call,
+   * often while it is still streaming; this fires when the call actually
+   * starts, after the calls ahead of it in the step. `waited_ms` is the time
+   * this call spent on its permission check (including waiting on a person)
+   * and input validation. Calls that never run (denied, invalid, unknown,
+   * aborted) get a `tool_use_result` without one.
+   */
+  | { type: "tool_use_start"; id?: string; name: string; input: unknown; waited_ms: number }
+  /**
+   * A call to a `deferred` tool passed its permission check and input
+   * validation and was queued. It runs when the turn ends, which is when its
+   * `tool_use_start` and `tool_use_result` arrive: after the model's final
+   * response and before `turn_end`. A turn that is aborted or fails drops the
+   * call, and its `tool_use_result` is `aborted` without a `tool_use_start`.
+   */
+  | { type: "tool_use_deferred"; id?: string; name: string; input: unknown }
   /**
    * `id` and `name` are ALIASES of `call_id` and `tool_name`, carrying
    * identical values, and they are the pair to prefer.
@@ -80,8 +163,31 @@ export type SubscriberEvent =
   | { type: "token_consumption"; consumption: TokenConsumptionCounter }
   | { type: "hook_invoked"; name: string }
   | { type: "skill_invoked"; name: string; source: "user" | "agent"; args?: string }
-  | { type: "subagent_invoked"; name: string; prompt: string }
-  | { type: "subagent_completed"; name: string; status: "success" | "error"; message?: string };
+  /** `call_id` is the `glove_invoke_subagent` call that ran the subagent. */
+  | { type: "subagent_invoked"; name: string; prompt: string; call_id?: string }
+  | { type: "subagent_completed"; name: string; status: "success" | "error"; message?: string; call_id?: string }
+  /**
+   * Resolved inbox items were saved to history for the model to read: before
+   * a request's message (`request`) or at a tool-step boundary (`loop`).
+   */
+  | { type: "inbox_injected"; ids: string[]; tags: string[]; phase: "request" | "loop" }
+  /**
+   * **Spontaneous events** (emitted by Glove's event queue):
+   * - `event_received` — `emitEvent` accepted, deferred, woke for or dropped an event
+   * - `event_injected` — queued events were saved to history; `phase` says where:
+   *   at a tool-step boundary (`loop`), before a request's message (`request`),
+   *   or as the message that started a turn of their own (`wake`)
+   * - `event_dropped` — an event was discarded by the policy or because it expired
+   * - `event_wake_failed` — a turn started for events failed
+   */
+  /** `preview` is the start of the event's text, with media named, for display. */
+  | { type: "event_received"; id: string; source: string; kind?: string; disposition: "queued" | "woke" | "deferred" | "dropped" | "duplicate"; preview?: string }
+  | { type: "event_injected"; ids: string[]; phase: "loop" | "request" | "wake" }
+  | { type: "event_dropped"; id: string; reason: "policy" | "expired" }
+  | { type: "event_wake_failed"; ids: string[]; message: string };
+
+/** What started a turn: a request, queued events waking the agent, or a resumed tool step. */
+export type TurnTrigger = "request" | "events" | "resume";
 
 /** Extract a single event by its type field. */
 export type SubscriberEventOf<T extends SubscriberEvent["type"]> =
@@ -140,6 +246,12 @@ export type NotifySubscribersFunction = <T extends SubscriberEvent["type"]>(
  * ```
  */
 export interface SubscriberAdapter {
+  /**
+   * Receive `model_request` and `model_request_end`. They carry the whole
+   * conversation on every model call, so a subscriber that forwards every
+   * event somewhere (a socket, a log) doesn't get them unless it asks.
+   */
+  modelRequests?: boolean;
   record: <T extends SubscriberEvent["type"]>(
     event_type: T,
     data: SubscriberEventDataMap[T],
@@ -168,6 +280,52 @@ export class AbortError extends Error {
     super(message ?? "Operation aborted");
     this.name = "AbortError";
   }
+}
+
+// ─── Deferred permission ──────────────────────────────────────────────────────
+
+/**
+ * Thrown by a permission hand-over that will not decide now: the person
+ * decides later, perhaps after the process has restarted. The turn stops at
+ * that tool call without a result for it, so `resumeToolCalls` can carry on
+ * from it once the decision is known. `data` is the host's own reference,
+ * such as an approval id.
+ */
+export class ToolPermissionDeferred extends Error {
+  readonly data?: unknown;
+  constructor(message?: string, data?: unknown) {
+    super(message ?? "The decision on this tool call was deferred.");
+    this.name = "ToolPermissionDeferred";
+    this.data = data;
+  }
+}
+
+/**
+ * A turn that stopped at a deferred permission. The results of the calls
+ * that ran before it are saved to history; `pending` are the calls left
+ * without a result, the deferred one first.
+ */
+export class TurnSuspended extends Error {
+  readonly deferral: ToolPermissionDeferred;
+  readonly completed: ReadonlyArray<ToolResult>;
+  readonly pending: ReadonlyArray<ToolCall>;
+  constructor(deferral: ToolPermissionDeferred, completed: ReadonlyArray<ToolResult>, pending: ReadonlyArray<ToolCall>) {
+    super(deferral.message);
+    this.name = "TurnSuspended";
+    this.deferral = deferral;
+    this.completed = completed;
+    this.pending = pending;
+  }
+}
+
+/** True for a ToolPermissionDeferred from any copy of glove-core. */
+export function isToolPermissionDeferred(error: unknown): error is ToolPermissionDeferred {
+  return error instanceof ToolPermissionDeferred || (error instanceof Error && error.name === "ToolPermissionDeferred");
+}
+
+/** True for a TurnSuspended from any copy of glove-core. */
+export function isTurnSuspended(error: unknown): error is TurnSuspended {
+  return error instanceof TurnSuspended || (error instanceof Error && error.name === "TurnSuspended");
 }
 
 // ─── Core types ───────────────────────────────────────────────────────────────
@@ -199,6 +357,12 @@ export interface ToolResult {
    * report per-tool latency without wrapping every tool it folds.
    */
   duration_ms?: number
+  /**
+   * True on the acknowledgement a `deferred` tool's call is answered with:
+   * the call is queued, not run. What it did when the turn ended is in the
+   * `deferred_tool_results` of a later message.
+   */
+  deferred?: boolean
 }
 
 export interface Tool<I> {
@@ -212,17 +376,47 @@ export interface Tool<I> {
    * Gate the tool behind a permission check.
    *
    * - `boolean` — applies to every invocation regardless of input.
-   * - `(input) => boolean` — called with the model-supplied input on every
-   *   call; return `true` to require a permission check for THIS call,
-   *   `false` to skip the check entirely (e.g. read-only bash commands).
+   * - `(input) => boolean | Promise<boolean>` — called with the model-supplied
+   *   input on every call and awaited; resolve `true` to require a permission
+   *   check for THIS call, `false` to skip the check entirely (e.g. read-only
+   *   bash commands, or a policy looked up asynchronously).
    *
    * When the gate is on, the store is consulted via `getPermission(name, input)`
    * and a permission prompt is rendered via `handOver({ renderer: "permission_request", toolName, toolInput })`.
    */
-  requiresPermission?: boolean | ((input: I) => boolean);
+  requiresPermission?: boolean | ((input: I) => boolean | Promise<boolean>);
   unAbortable?: boolean;
   /**
+   * Run this tool when the turn ends instead of when the model calls it: for
+   * actions that must come after the model's reply, such as ending a call or
+   * handing the conversation to someone else.
+   *
+   * The call's permission and input are checked when the model makes it, and
+   * the model is told the call is queued, so it can finish its reply. The
+   * queued calls then run in order after the final response, before the turn
+   * is reported as ended. What each did is saved to history for the next turn
+   * to read. A turn that is aborted or fails drops its queued calls.
+   *
+   * The agent loop, `GloveVoice`, `RealtimeSession` and `RealtimeAgent` all
+   * honour it. Any other caller that runs the executor itself runs the tool
+   * at once unless it passes a `deferral` to `executeToolStack`.
+   */
+  deferred?: boolean;
+  /**
+   * Decide, before each model request, whether this tool is offered. Absent
+   * means always. A tool left out of a request is also refused if the model
+   * calls it from that request's response.
+   */
+  include?: (context: ToolSelectionContext) => boolean | Promise<boolean>;
+  /**
+   * Tools that share one group object are filtered together: its `filter`
+   * runs once per model request over the group's tools still in play.
+   */
+  group?: { readonly filter?: ToolFilter };
+  /**
    * Tool implementation.
+   * Input is locally validated only when `input_schema` is provided. Raw
+   * `jsonSchema` tools must validate in the implementation or bridged service.
    *
    * `signal` is the active request's `AbortSignal` (the same one passed to
    * `Glove.processRequest`). Tools that perform long-running internal work
@@ -231,11 +425,17 @@ export interface Tool<I> {
    * down. The executor already wraps `run()` with an abortable race so
    * tools that ignore `signal` still don't block the executor on abort.
    * Tools marked `unAbortable: true` should ignore `signal`.
+   *
+   * `selection` is the context the calling model request chose its tools
+   * with — every call from one response gets the same object. Absent when
+   * the tool runs outside the agent loop, and for a `deferred` tool, which
+   * runs after the turn's last request.
    */
   run(
     input: I,
     handOver?: (request: unknown) => Promise<unknown>,
     signal?: AbortSignal,
+    selection?: ToolSelectionContext,
   ): Promise<ToolResultData>;
   /**
    * 
@@ -245,14 +445,77 @@ export interface Tool<I> {
   generateSummary?: (args: unknown) => Promise<string>
 }
 
+/** What tool selection sees before a model request. */
+export interface ToolSelectionContext {
+  /** The messages the request is about to send, runtime context included. */
+  messages: ReadonlyArray<Message>;
+  /** Every registered tool, before any is left out. */
+  tools: ReadonlyArray<Tool<unknown>>;
+  signal?: AbortSignal;
+}
+
+/**
+ * Narrow a set of tools offered to a model request. Receives the tools still
+ * in play and returns the ones to keep. Tools are matched by name and keep
+ * their registration order; a name that is not in play is ignored.
+ */
+export type ToolFilter = (
+  tools: ReadonlyArray<Tool<unknown>>,
+  context: ToolSelectionContext,
+) => ReadonlyArray<{ readonly name: string }> | Promise<ReadonlyArray<{ readonly name: string }>>;
+
+/** The tools a filter kept: matched by name, in the order given. */
+export async function applyToolFilter<T extends { readonly name: string }>(
+  filter: ToolFilter,
+  tools: ReadonlyArray<T>,
+  context: ToolSelectionContext,
+): Promise<Array<T>> {
+  const kept = new Set((await filter(tools as unknown as ReadonlyArray<Tool<unknown>>, context)).map((tool) => tool.name));
+  return tools.filter((tool) => kept.has(tool.name));
+}
+
 /**
  * Adapter helper — returns whichever schema the tool provided, as JSON Schema.
  * Used by model adapters' `formatTools` to serialize tool input schemas.
  */
-export function getToolJsonSchema(tool: Tool<any>): Record<string, unknown> {
-  if (tool.jsonSchema) return tool.jsonSchema;
-  if (tool.input_schema) return z.toJSONSchema(tool.input_schema) as Record<string, unknown>;
-  return { type: "object", properties: {} };
+export function getToolJsonSchema(tool: Tool<any>, options?: { objectRoot?: boolean }): Record<string, unknown> {
+  const schema = tool.jsonSchema ?? (tool.input_schema
+    ? z.toJSONSchema(tool.input_schema) as Record<string, unknown>
+    : { type: "object", properties: {} });
+  return options?.objectRoot ? toObjectRootJsonSchema(schema) : schema;
+}
+
+/** Provider compatibility: an object-shaped wire superset of a root object union.
+ * Local Zod validation and raw-schema tools' existing validation behavior are unchanged. */
+export function toObjectRootJsonSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  // OpenAI function parameters forbid root unions. Advertise an object-shaped
+  // superset on that wire; the executor still validates the original Zod union.
+  const variants = schema.anyOf ?? schema.oneOf;
+  if (!Array.isArray(variants) || !variants.length || schema.type && schema.type !== "object"
+    || !variants.every((variant) => variant && typeof variant === "object" && variant.type === "object")) return schema;
+  const common = (schema.properties ?? {}) as Record<string, unknown>;
+  const properties: Record<string, unknown> = { ...common };
+  const names = new Set(variants.flatMap((variant) => Object.keys(variant.properties ?? {})));
+  for (const name of names) {
+    const choices = variants.filter((variant) => name in (variant.properties ?? {})).map((variant) => variant.properties[name]);
+    const unique = [...new Map(choices.map((choice) => [JSON.stringify(choice), choice])).values()];
+    const choice = unique.length === 1 ? unique[0] : { anyOf: unique };
+    properties[name] = Object.hasOwn(common, name) ? { allOf: [common[name], choice] } : choice;
+  }
+  const required = [...new Set([
+    ...(schema.required as string[] | undefined ?? []),
+    ...(variants[0].required ?? []).filter((name: string) => variants.every((variant) => variant.required?.includes(name))),
+  ])];
+  const { anyOf: _anyOf, oneOf: _oneOf, ...metadata } = schema;
+  return { ...metadata, type: "object", properties, required,
+    ...(schema.additionalProperties === undefined && variants.every((variant) => variant.additionalProperties === false && !Object.keys(variant.patternProperties ?? {}).length) ? { additionalProperties: false } : {}) };
+}
+
+/** A tool as a `model_request` reports it: what the model is told about it. */
+export interface ModelRequestTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
 }
 
 export interface ToolCall {
@@ -298,13 +561,28 @@ export interface InboxItem {
 export interface Message {
   sender: "user" | "agent";
   /** Framework-supplied state, not a human turn. Wire roles remain adapter-compatible. */
-  framework_context?: "runtime" | "inbox";
+  framework_context?: "runtime" | "inbox" | "event" | "deferred_tools";
+  /**
+   * Model input only, never persisted (runtime snapshots, the blocking-inbox
+   * reminder). Adapters keep prompt-cache breakpoints off these messages so
+   * the cached prefix is one the next request can actually reuse.
+   */
+  transient?: boolean;
+  /** The `key` of the history-delivered context provider that wrote this message. */
+  context_key?: string;
   id?: string;
   text: string;
   // in cases where a user is using a hook that will rewrite the existing text, we wanna be able to still know the original message, especially in instances where we need to display it to the user
   pre_modified_text?: string;
   content?: Array<ContentPart>;
   tool_results?: Array<ToolResult>;
+  /**
+   * What the turn's `deferred` tool calls did when it ended, on the message
+   * that reports them (`framework_context: "deferred_tools"`). The model reads
+   * that message's `text`; these are the same results for a host or UI, and
+   * are never sent as tool results.
+   */
+  deferred_tool_results?: Array<ToolResult>;
   tool_calls?: Array<ToolCall>;
   is_compaction?: boolean;
   is_compaction_request?: boolean
@@ -399,6 +677,44 @@ export function resolvePromptCache(
   return { enabled: true, ttl: config.ttl ?? "5m" };
 }
 
+/**
+ * Indices of the messages whose last content block should carry a
+ * conversation prompt-cache breakpoint.
+ *
+ * A breakpoint on a transient message caches a prefix no later request
+ * contains, so every write is wasted. Instead this returns the last persisted
+ * message and, when transient messages sit inside the conversation (context
+ * frozen before the request's message), the last persisted message before
+ * them: that prefix is exactly what the next request will start with.
+ */
+export function promptCacheAnchors(messages: ReadonlyArray<Message>): number[] {
+  let last = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (!messages[i].transient) { last = i; break; }
+  }
+  if (last < 0) return [];
+  const firstTransient = messages.findIndex((m) => m.transient);
+  if (firstTransient < 0 || firstTransient > last) return [last];
+  for (let i = firstTransient - 1; i >= 0; i--) {
+    if (!messages[i].transient) return [i, last];
+  }
+  return [last];
+}
+
+/**
+ * True when the user turn an OpenAI-style adapter will end on carries no
+ * transient context. Consecutive user messages merge into that one turn, so
+ * request-frozen context before the request's message counts too.
+ */
+export function latestTurnIsPersisted(messages: ReadonlyArray<Message>): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.sender !== "user" || m.tool_results?.length) return true;
+    if (m.transient) return false;
+  }
+  return true;
+}
+
 export interface ModelAdapter {
   name: string;
 
@@ -410,6 +726,32 @@ export interface ModelAdapter {
 
   setSystemPrompt(systemPrompt: string): void
 }
+
+/**
+ * A model adapter, or a sync function that returns one. The function is
+ * called before every model request — compaction's too — so it can choose a
+ * different adapter each time. Whichever adapter a request goes to is given
+ * the system prompt just before the call.
+ */
+export type ModelSource = ModelAdapter | (() => ModelAdapter);
+
+/** When and how the conversation is compacted. */
+export interface CompactionConfig {
+  /** The most model calls one request may make. Default 120. */
+  max_turns?: number;
+  /** What the model is asked when it summarises the conversation. */
+  compaction_instructions: string;
+  /** Tokens consumed before the conversation is compacted. Default 100 000. */
+  compaction_context_limit?: number;
+}
+
+/**
+ * A compaction config, or a sync function that returns one. The function is
+ * called each time a setting is read — the turn limit before every model
+ * call, the token limit after each response, the instructions when
+ * compaction runs.
+ */
+export type CompactionConfigSource = CompactionConfig | (() => CompactionConfig);
 
 // custom store for holding all data for the context component
 export interface StoreAdapter {
@@ -535,16 +877,44 @@ export class Context {
 export class PromptMachine {
   context: Context;
   systemPrompt: string;
-  model: ModelAdapter;
   subscribers: Array<SubscriberAdapter> = [];
   enableToolResultSummary: boolean = false
+  private source: ModelSource;
 
-  constructor(model: ModelAdapter, ctx: Context, systemPrompt: string, enableToolResultSummary?: boolean) {
+  constructor(model: ModelSource, ctx: Context, systemPrompt: string, enableToolResultSummary?: boolean) {
     this.context = ctx;
     this.systemPrompt = systemPrompt;
-    model.setSystemPrompt(systemPrompt);
-    this.model = model;
+    this.source = model;
+    if (typeof model !== "function") model.setSystemPrompt(systemPrompt);
     this.enableToolResultSummary = enableToolResultSummary ?? false
+  }
+
+  /** The adapter a request would go to now: the model function's answer, when one was given. */
+  get model(): ModelAdapter {
+    return typeof this.source === "function" ? this.source() : this.source;
+  }
+
+  /** Replace the model with an adapter, or with a function asked before every request. */
+  set model(model: ModelSource) {
+    this.source = model;
+    if (typeof model !== "function") model.setSystemPrompt(this.systemPrompt);
+  }
+
+  /** The model as it was given: the adapter, or the function. */
+  get modelSource(): ModelSource {
+    return this.source;
+  }
+
+  /**
+   * Send one request. The adapter is given this machine's system prompt in
+   * the same synchronous step as the call: an adapter can be shared — with a
+   * subagent, another run, or a model function's other callers — and holds
+   * one prompt at a time, which the built-in adapters read before their
+   * first await.
+   */
+  private send(adapter: ModelAdapter, request: PromptRequest, stream: NotifySubscribersFunction, signal?: AbortSignal) {
+    adapter.setSystemPrompt(this.systemPrompt);
+    return adapter.prompt(request, stream, signal);
   }
 
   addSubscriber(subscriber: SubscriberAdapter) {
@@ -602,16 +972,77 @@ export class PromptMachine {
 
   async run(messages: Array<Message>, tools?: Array<Tool<unknown>>, signal?: AbortSignal) {
     const prunedMessages = this.enableToolResultSummary ? this.summarizeOlderToolResults(messages) : messages
-    const result = await this.model.prompt(
-      {
-        messages: prunedMessages,
-        tools,
-      },
-      this.notifySubscribers,
-      signal,
-    );
+    const request = { messages: prunedMessages, tools };
+    const request_id = newRequestId();
+    // What the adapter streams says which request it belongs to: a subagent's
+    // requests run while its parent's tool call waits, on the same subscribers.
+    const stream: NotifySubscribersFunction = (event_name, event_data) =>
+      this.notifySubscribers(event_name, STREAMED_EVENTS.has(event_name) ? { ...event_data, request_id } as typeof event_data : event_data);
+    const adapter = this.model;
+    const observers = this.subscribers.filter((s) => s.modelRequests);
+    if (!observers.length) return await this.send(adapter, request, stream, signal);
+
+    const notify: NotifySubscribersFunction = async (event_name, event_data) => {
+      await Promise.all(observers.map((s) => s.record(event_name, event_data)));
+    };
+    const model = adapter.name;
+    await notify("model_request", {
+      request_id,
+      model,
+      purpose: prunedMessages.at(-1)?.is_compaction_request ? "compaction" : "turn",
+      system_prompt: this.systemPrompt,
+      messages: prunedMessages,
+      tools: (tools ?? []).map(requestTool),
+    });
+    const started = Date.now();
+    let result: ModelPromptResult;
+    try {
+      result = await this.send(adapter, request, stream, signal);
+    } catch (error) {
+      const aborted = signal?.aborted || (error instanceof Error && error.name === "AbortError");
+      // The model call's own error is the one to surface, not a subscriber's.
+      await notify("model_request_end", {
+        request_id,
+        model,
+        duration_ms: Date.now() - started,
+        status: aborted ? "aborted" : "error",
+        error: error instanceof Error ? error.message : String(error),
+      }).catch(() => undefined);
+      throw error;
+    }
+    await notify("model_request_end", {
+      request_id,
+      model,
+      duration_ms: Date.now() - started,
+      status: "success",
+      messages: result.messages,
+      tokens_in: result.tokens_in,
+      tokens_out: result.tokens_out,
+      ...(result.cache_read_input_tokens != null && { cache_read_input_tokens: result.cache_read_input_tokens }),
+      ...(result.cache_creation_input_tokens != null && { cache_creation_input_tokens: result.cache_creation_input_tokens }),
+    });
     return result;
   }
+}
+
+// Tools are converted once; a request offers the same tool objects again and again.
+const requestTools = new WeakMap<Tool<unknown>, ModelRequestTool>();
+function requestTool(tool: Tool<unknown>): ModelRequestTool {
+  let described = requestTools.get(tool);
+  if (!described) {
+    described = { name: tool.name, description: tool.description, input_schema: getToolJsonSchema(tool) };
+    requestTools.set(tool, described);
+  }
+  return described;
+}
+
+/** Events an adapter emits during a request, tagged with its `request_id`. */
+const STREAMED_EVENTS: ReadonlySet<string> = new Set(["text_delta", "tool_use", "model_response", "model_response_complete"]);
+
+let requestCount = 0;
+function newRequestId(): string {
+  const random = globalThis.crypto?.randomUUID?.();
+  return random ?? `req_${Date.now().toString(36)}_${(requestCount++).toString(36)}`;
 }
 
 // e.g if a tool call is requesting additional info from the user, perharps will create custom tool for this, but the good thing is this does not need to  be hardcoded into the sdk
@@ -624,6 +1055,70 @@ export type HandOverFunction = (input: unknown) => Promise<unknown>;
  * symmetric brackets even when a subagent run is aborted or errors out.
  */
 export const SUBAGENT_DISPATCH_TOOL_NAME = "glove_invoke_subagent";
+
+/**
+ * How one pass over the tool stack treats `deferred` tools. With `queue`, a
+ * call to one is checked and acknowledged, then handed over instead of run.
+ * With `settling`, the stack holds calls queued that way: they run now, and
+ * the permission decided when they were queued is not asked for again.
+ * With neither, a deferred tool runs like any other.
+ */
+export interface ToolDeferral {
+  queue?: (call: ToolCall) => void;
+  settling?: boolean;
+}
+
+/** Why a turn's queued calls did not run. */
+export type DeferredDropReason = "aborted" | "failed" | "abandoned";
+
+const DEFERRED_DROP_MESSAGES: Record<DeferredDropReason, string> = {
+  aborted: "Did not run: the turn it was queued in was aborted before it ended.",
+  failed: "Did not run: the turn it was queued in failed before it ended.",
+  abandoned: "Did not run: the turn it was queued in was suspended and never resumed.",
+};
+
+/**
+ * What the model is told when its call to a `deferred` tool is queued. For
+ * runtimes that answer tool calls without the Executor.
+ */
+export function deferredToolAcknowledgement(name: string): string {
+  return `Queued: ${name} runs once this turn ends, after your final reply. It has not run yet, and you do not need to call it again.`;
+}
+
+const DEFERRED_RESULTS_OPEN = `<deferred_tool_results note="Tool calls queued during the turn above. Each one ran, or was dropped, when that turn ended.">`;
+const DEFERRED_RESULTS_CLOSE = "</deferred_tool_results>";
+
+/** True for the message that reports what a turn's deferred tool calls did, with any store. */
+export function isDeferredToolResultsMessage(message: Pick<Message, "framework_context" | "text">): boolean {
+  if (message.framework_context) return message.framework_context === "deferred_tools";
+  // Stores that drop `framework_context` still keep the whole wrapper.
+  return message.text.startsWith(`${DEFERRED_RESULTS_OPEN}\n`) && message.text.endsWith(`\n${DEFERRED_RESULTS_CLOSE}`);
+}
+
+/**
+ * The message that tells the model what its queued calls did. Results are
+ * escaped so a tool's output cannot close the tags or pose as framework markup.
+ */
+export function deferredToolResultsMessage(results: ReadonlyArray<ToolResult>): Message {
+  const entries = results.map(({ tool_name, call_id, result }) => {
+    const attrs = [
+      `tool="${escapeXml(tool_name)}"`,
+      ...(call_id ? [`call_id="${escapeXml(call_id)}"`] : []),
+      `status="${result.status}"`,
+    ].join(" ");
+    const data = result.data == null ? "" : typeof result.data === "string" ? result.data : JSON.stringify(result.data);
+    const body = [result.message, data].filter(Boolean).join("\n");
+    // Element text: quotes stay as they are, so JSON output stays readable.
+    const text = body.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `<deferred_tool_result ${attrs}>\n${text}\n</deferred_tool_result>`;
+  });
+  return {
+    sender: "user",
+    framework_context: "deferred_tools",
+    text: [DEFERRED_RESULTS_OPEN, ...entries, DEFERRED_RESULTS_CLOSE].join("\n"),
+    deferred_tool_results: [...results],
+  };
+}
 
 export class Executor {
   tools: Array<Tool<any>> = [];
@@ -638,12 +1133,12 @@ export class Executor {
     this.store = store;
   }
 
-  private async checkPermission(tool: Tool<any>, input: unknown, handOver?: HandOverFunction): Promise<boolean> {
+  private async checkPermission(tool: Tool<any>, input: unknown, handOver?: HandOverFunction, callId?: string): Promise<boolean> {
     // Resolve `requiresPermission` against this specific input. Function form
     // lets a single tool gate writes but not reads (e.g. bash) without
     // store-side rules.
     const gate = typeof tool.requiresPermission === "function"
-      ? Boolean(tool.requiresPermission(input))
+      ? Boolean(await tool.requiresPermission(input))
       : Boolean(tool.requiresPermission);
     if (!gate) return true;
     if (!this.store?.getPermission || !this.store?.setPermission) return true;
@@ -655,7 +1150,7 @@ export class Executor {
     // status is "unset" — ask the user via handOver
     if (!handOver) return true;
 
-    const result = await handOver({ renderer: 'permission_request', toolName: tool.name, toolInput: input });
+    const result = await handOver({ renderer: 'permission_request', toolName: tool.name, toolInput: input, ...(callId ? { toolCallId: callId } : {}) });
     const allowed = Boolean(result);
     await this.store.setPermission(tool.name, allowed ? "granted" : "denied", input);
     return allowed;
@@ -734,6 +1229,7 @@ export class Executor {
       name: args.name,
       status,
       message,
+      ...(call.id ? { call_id: call.id } : {}),
     });
   }
 
@@ -741,10 +1237,30 @@ export class Executor {
     this.toolCallStack.push(call);
   }
 
-  async executeToolStack(handOver?: HandOverFunction, signal?: AbortSignal) {
+  /**
+   * The implementation each call this executor queued was checked against.
+   * Another executor (a resumed turn in a new agent, a restart) has no entry
+   * for the call and runs it by name.
+   */
+  private acknowledgedTools = new WeakMap<ToolCall, Tool<any>>();
+
+  /**
+   * Run the queued calls. `offered` names the tools the request that made
+   * them was given: a call to any other tool is answered as unknown, so a
+   * tool left out of a request cannot be called from its response. Omitted,
+   * every registered tool can run. `selection` is that request's selection
+   * context, handed to each tool's `run`. `deferral` says what happens to
+   * `deferred` tools; without it they run like any other.
+   */
+  async executeToolStack(handOver?: HandOverFunction, signal?: AbortSignal, offered?: ReadonlyArray<string>, selection?: ToolSelectionContext, deferral?: ToolDeferral) {
     // can send error report back to the agent when it fails
 
     const toolResults: Array<ToolResult> = [];
+    const offeredNames = offered && new Set(offered.map((name) => name.toLowerCase()));
+    // Looked up live, so a tool replaced mid-stack runs as its newest version.
+    const callable = () => offeredNames
+      ? this.tools.filter((t) => offeredNames.has(t.name.toLowerCase()))
+      : this.tools;
 
     // Stamped centrally rather than at each of the seven places a result is
     // pushed: the duration belongs to the call, not to the outcome, and
@@ -762,9 +1278,9 @@ export class Executor {
       return this.notifySubscribers("tool_use_result", { ...latest, id: latest.call_id, name: latest.tool_name });
     };
 
-    for (const call of this.toolCallStack) {
+    for (const [index, call] of this.toolCallStack.entries()) {
       startedAt = Date.now();
-      const tool = this.tools.find(
+      const tool = callable().find(
         (t) => t.name.toLowerCase() == call.tool_name.toLowerCase(),
       );
 
@@ -791,7 +1307,7 @@ export class Executor {
         // it guesses again, several times, before giving up on the capability
         // entirely. The list is what it already has in its tool definitions,
         // but repeating it here is cheap and lands at the moment of the miss.
-        const available = this.tools.map((t) => t.name);
+        const available = callable().map((t) => t.name);
         const near = available.filter(
           (n) => n.includes(call.tool_name) || call.tool_name.includes(n),
         );
@@ -812,7 +1328,34 @@ export class Executor {
         continue;
       }
 
-      const permitted = await this.checkPermission(tool, call.input_args, handOver);
+      // The queue-time permission was given to one implementation. If the
+      // name now resolves to another (`replaceTools` ran in between), that
+      // decision does not carry over, and nobody is left to ask.
+      const acknowledged = deferral?.settling ? this.acknowledgedTools.get(call) : undefined;
+      if (acknowledged && acknowledged !== tool) {
+        toolResults.push({
+          tool_name: call.tool_name,
+          call_id: call.id,
+          result: {
+            status: "error",
+            data: null,
+            message: `Did not run: the tool "${call.tool_name}" was replaced after this call was queued, so the check it passed no longer applies.`,
+          },
+        });
+        await emitResult();
+        continue;
+      }
+
+      let permitted: boolean;
+      try {
+        permitted = deferral?.settling || await this.checkPermission(tool, call.input_args, handOver, call.id);
+      } catch (error) {
+        if (!isToolPermissionDeferred(error)) throw error;
+        // Nothing past this call runs. The ones before it keep their results.
+        const pending = this.toolCallStack.slice(index);
+        this.toolCallStack = [];
+        throw new TurnSuspended(error, toolResults, pending);
+      }
       if (!permitted) {
         toolResults.push({
           tool_name: call.tool_name,
@@ -850,6 +1393,27 @@ export class Executor {
         validatedInput = parsed_input.data;
       }
 
+      if (tool.deferred && deferral?.queue) {
+        // Checked and validated now, so the model hears of a refusal or a bad
+        // input while it can still react. The run waits for the turn's end,
+        // and so does the call's `tool_use_result`.
+        this.acknowledgedTools.set(call, tool);
+        deferral.queue(call);
+        toolResults.push({
+          tool_name: call.tool_name,
+          call_id: call.id,
+          result: { status: "success", data: deferredToolAcknowledgement(tool.name) },
+          duration_ms: Date.now() - startedAt,
+          deferred: true,
+        });
+        await this.notifySubscribers("tool_use_deferred", {
+          ...(call.id ? { id: call.id } : {}),
+          name: call.tool_name,
+          input: validatedInput,
+        });
+        continue;
+      }
+
       // Fire the open-bracket for subagent invocations here — once we've
       // passed all skip conditions and are about to actually run the
       // dispatcher. The matching close-bracket fires below in the result
@@ -862,17 +1426,27 @@ export class Executor {
           this.notifySubscribers("subagent_invoked", {
             name: args.name,
             prompt: args.prompt ?? "",
+            ...(call.id ? { call_id: call.id } : {}),
           });
         }
       }
+
+      // The call runs now: after the calls ahead of it, its permission check
+      // and validation. `tool_use` marked when the model asked for it.
+      await this.notifySubscribers("tool_use_start", {
+        ...(call.id ? { id: call.id } : {}),
+        name: call.tool_name,
+        input: validatedInput,
+        waited_ms: Date.now() - startedAt,
+      });
 
       let toolRunEffect = Effect.tryPromise({
         try: async () => {
           // Only check abort signal for abortable tools
           if (signal?.aborted && !tool.unAbortable) throw new AbortError();
           const result = tool.unAbortable ?
-            await tool.run(validatedInput, handOver, signal) :
-            await abortablePromise(signal, tool.run(validatedInput, handOver, signal));
+            await tool.run(validatedInput, handOver, signal, selection) :
+            await abortablePromise(signal, tool.run(validatedInput, handOver, signal, selection));
 
           // add tool result summary to make future tool calls more efficient and less token consuming
           if (tool.generateSummary && result.generateSummaryArgs) {
@@ -957,34 +1531,88 @@ export class Executor {
 
     return toolResults;
   }
+
+  /**
+   * Answer queued calls that will not run, because their turn did not end
+   * normally. Each gets an `aborted` result, reported as `tool_use_result`.
+   */
+  async dropDeferredCalls(calls: ReadonlyArray<ToolCall>, reason: DeferredDropReason): Promise<Array<ToolResult>> {
+    const results: Array<ToolResult> = calls.map((call) => ({
+      tool_name: call.tool_name,
+      call_id: call.id,
+      result: { status: "aborted", message: DEFERRED_DROP_MESSAGES[reason], data: null },
+      duration_ms: 0,
+    }));
+    for (const result of results) {
+      await this.notifySubscribers("tool_use_result", { ...result, id: result.call_id, name: result.tool_name });
+    }
+    return results;
+  }
 }
 
 export class Observer {
-  MAX_TURNS: number = 120;
-  CONTEXT_COMPACTION_LIMIT = 100_000; // number of tokens probably needs to be configurable per ai
   ESCAPE_COMPACTION_THRESHOLD = 90 // for model tool calls and results to escape being compacted
-  COMPACTION_INSTRUCTIONS: string;
   store: StoreAdapter;
   context: Context;
   prompt: PromptMachine;
   subscribers: Array<SubscriberAdapter> = []
+  private config: CompactionConfigSource;
+  /** Values set on the observer itself, which win over the config. */
+  private overrides: Partial<CompactionConfig> = {};
 
+  /**
+   * `compaction` is the compaction instructions, with the turn and token
+   * limits after them; or a whole {@link CompactionConfigSource} — a config,
+   * or a function read each time a setting is needed — which takes the place
+   * of those three arguments.
+   */
   constructor(
     store: StoreAdapter,
     ctx: Context,
     prmpt: PromptMachine,
-    compaction_instructions: string,
+    compaction: string | CompactionConfigSource,
     max_turns?: number,
     context_compaction_limit?: number,
     escape_compaction_threshold?:number
   ) {
     this.store = store;
-    this.MAX_TURNS = max_turns ?? this.MAX_TURNS;
     this.context = ctx;
     this.prompt = prmpt;
-    this.COMPACTION_INSTRUCTIONS = compaction_instructions;
-    this.CONTEXT_COMPACTION_LIMIT = context_compaction_limit ?? this.CONTEXT_COMPACTION_LIMIT;
+    this.config = typeof compaction === "string"
+      ? { compaction_instructions: compaction, max_turns, compaction_context_limit: context_compaction_limit }
+      : compaction;
     this.ESCAPE_COMPACTION_THRESHOLD = escape_compaction_threshold ?? this.ESCAPE_COMPACTION_THRESHOLD
+  }
+
+  private get settings(): Partial<CompactionConfig> {
+    return (typeof this.config === "function" ? this.config() : this.config) ?? {};
+  }
+
+  /** The most model calls one request may make. */
+  get MAX_TURNS(): number {
+    return this.overrides.max_turns ?? this.settings.max_turns ?? 120;
+  }
+
+  set MAX_TURNS(value: number) {
+    this.overrides.max_turns = value;
+  }
+
+  /** Tokens consumed before the conversation is compacted. */
+  get CONTEXT_COMPACTION_LIMIT(): number {
+    return this.overrides.compaction_context_limit ?? this.settings.compaction_context_limit ?? 100_000;
+  }
+
+  set CONTEXT_COMPACTION_LIMIT(value: number) {
+    this.overrides.compaction_context_limit = value;
+  }
+
+  /** What the model is asked when it summarises the conversation. */
+  get COMPACTION_INSTRUCTIONS(): string {
+    return this.overrides.compaction_instructions ?? this.settings.compaction_instructions ?? "";
+  }
+
+  set COMPACTION_INSTRUCTIONS(value: string) {
+    this.overrides.compaction_instructions = value;
   }
 
   addSubscriber(subscriber: SubscriberAdapter) {
@@ -1042,15 +1670,22 @@ export class Observer {
     return false;
   }
 
-  async tryCompaction() {
+  async tryCompaction(current?: Message) {
     const current_token_consumption = await this.getCurrentTokenConsumption();
 
     if (current_token_consumption < this.CONTEXT_COMPACTION_LIMIT) return;
 
-    return this.runCompactionNow();
+    return this.runCompactionNow(current);
   }
 
-  async runCompactionNow() {
+  /**
+   * Summarise the conversation and continue from the summary. `current` is the
+   * request being worked on when compaction runs partway through one. The
+   * model sees nothing from before the summary, so the summary carries that
+   * request word for word; otherwise only the summary's retelling of it is
+   * left, and the model can lose what it was asked.
+   */
+  async runCompactionNow(current?: Message) {
     const current_token_consumption = await this.getCurrentTokenConsumption();
 
     await this.notifySubscribers("compaction_start", {
@@ -1088,9 +1723,13 @@ export class Observer {
         lines.join("\n") + "\n";
     }
 
+    const request = current?.text.trim()
+      ? `\n\n[The request being worked on, word for word]\n${current.text}\n`
+      : "";
+
     const summaryMessage: Message = {
       sender: "user",
-      text: `[Conversation summary from compaction]\n\n${summaryText}${inboxBlock}\n\n` +
+      text: `[Conversation summary from compaction]\n\n${summaryText}${inboxBlock}${request}\n\n` +
         `[End of summary - the conversation continues from here]`,
       is_compaction: true
     }
@@ -1123,12 +1762,139 @@ export class Observer {
   }
 }
 
+/**
+ * Framework seams the agent loop calls at fixed points. Glove supplies them;
+ * an `Agent` constructed without them behaves exactly as before.
+ */
+export interface AgentFrameworkHooks {
+  /**
+   * Once per request, before the request's message is saved. Returned
+   * messages are saved to history first, in order (history-delivered
+   * context, events deferred while idle).
+   */
+  beforeRequest?: (history: ReadonlyArray<Message>, signal?: AbortSignal) => Promise<Array<Message>>;
+  /**
+   * Once per request: transient context frozen for the whole request. It is
+   * placed just before the request's message on every model call, so the
+   * prefix stays identical between tool steps.
+   */
+  frozenContext?: (signal?: AbortSignal) => Promise<Array<Message>>;
+  /**
+   * At every tool-step boundary, after the tool results are saved. Returned
+   * messages (events that arrived mid-loop) are saved once, right after them.
+   */
+  drainEvents?: (signal?: AbortSignal) => Promise<Array<Message>>;
+  /**
+   * Before every model call, after each tool's own `include`: narrow the
+   * tools the request is offered. Return tools from the ones given.
+   */
+  filterTools?: (tools: ReadonlyArray<Tool<unknown>>, context: ToolSelectionContext) => Promise<ReadonlyArray<Tool<unknown>>>;
+  /**
+   * Once per turn that queued calls to `deferred` tools, after the final
+   * response and before they run. Resolves when the reply has reached the
+   * person (a voice pipeline has finished speaking it). If the turn's signal
+   * aborts meanwhile, the queued calls are dropped.
+   */
+  beforeDeferredCalls?: (signal?: AbortSignal) => Promise<void>;
+}
+
+/**
+ * Place request-frozen context immediately before the request's message.
+ * Matched by reference, then by content, because stores may return copies.
+ * If compaction removed the message, the context goes after the summary.
+ */
+/**
+ * The tools of `tools` a request with `context` is offered: each tool's
+ * `include`, then each group's filter over its members still in play, then
+ * `filter` over what is left. Order is kept; nothing is added.
+ */
+export async function selectToolsFor(
+  tools: ReadonlyArray<Tool<unknown>>,
+  context: ToolSelectionContext,
+  filter?: (tools: ReadonlyArray<Tool<unknown>>, context: ToolSelectionContext) => Promise<ReadonlyArray<Tool<unknown>>>,
+): Promise<Array<Tool<unknown>>> {
+  const { signal } = context;
+  const included = await Promise.all(tools.map((tool) => tool.include ? tool.include(context) : true));
+  if (signal?.aborted) throw new AbortError();
+  let selected = tools.filter((_, index) => included[index]);
+
+  const groups = new Map<NonNullable<Tool<unknown>["group"]>, Array<Tool<unknown>>>();
+  for (const tool of selected) {
+    if (tool.group?.filter) groups.set(tool.group, [...groups.get(tool.group) ?? [], tool]);
+  }
+  if (groups.size) {
+    const dropped = new Set<Tool<unknown>>();
+    await Promise.all([...groups].map(async ([group, members]) => {
+      const kept = new Set(await applyToolFilter(group.filter!, members, context));
+      for (const member of members) if (!kept.has(member)) dropped.add(member);
+    }));
+    if (signal?.aborted) throw new AbortError();
+    selected = selected.filter((tool) => !dropped.has(tool));
+  }
+
+  if (!filter) return selected;
+  const filtered = [...await filter(selected, context)];
+  if (signal?.aborted) throw new AbortError();
+  return filtered;
+}
+
+/** The tools one model request is offered, and the context they were chosen with. */
+interface ToolSelection {
+  tools: Array<Tool<unknown>>;
+  context: ToolSelectionContext;
+}
+
+/**
+ * The calls a turn queued, read back from history: every call after the
+ * turn's `trigger` whose result is a deferred tool's acknowledgement. Calls
+ * without an id can't be matched to their results and are left out.
+ */
+function queuedCallsSince(messages: ReadonlyArray<Message>, trigger?: Message): Array<ToolCall> {
+  const turn = trigger ? messages.slice(messages.lastIndexOf(trigger) + 1) : messages;
+  const calls = new Map<string, ToolCall>();
+  for (const message of turn) {
+    for (const call of message.tool_calls ?? []) if (call.id) calls.set(call.id, call);
+  }
+  // A call with a recorded outcome already ran or was dropped. The slice can
+  // reach back past an event-woken turn, whose trigger is not a user message.
+  const settled = new Set<string>();
+  for (const message of turn) {
+    for (const result of message.deferred_tool_results ?? []) if (result.call_id) settled.add(result.call_id);
+  }
+  const queued: Array<ToolCall> = [];
+  for (const message of turn) {
+    for (const result of message.tool_results ?? []) {
+      const call = result.deferred && result.call_id && !settled.has(result.call_id) ? calls.get(result.call_id) : undefined;
+      if (call) queued.push(call);
+    }
+  }
+  return queued;
+}
+
+/** The message that started the latest turn a person asked for. */
+function latestTrigger(messages: ReadonlyArray<Message>): Message | undefined {
+  return [...messages].reverse().find((m) =>
+    m.sender === "user" && !m.tool_results?.length && !m.framework_context && !m.is_compaction && !m.is_compaction_request);
+}
+
+function insertBeforeTrigger(messages: Array<Message>, trigger: Message | undefined, frozen: Array<Message>): Array<Message> {
+  let index = -1;
+  for (let i = messages.length - 1; trigger && i >= 0; i--) {
+    const m = messages[i];
+    if (m === trigger || (m.sender === trigger.sender && !m.tool_results && m.text === trigger.text)) { index = i; break; }
+  }
+  if (index < 0) index = messages[0]?.is_compaction ? 1 : 0;
+  return [...messages.slice(0, index), ...frozen, ...messages.slice(index)];
+}
+
 export class Agent {
   store: StoreAdapter;
   executor: Executor;
   context: Context;
   observer: Observer;
   prompt_machine: PromptMachine;
+  /** Calls to `deferred` tools the current turn has queued, in call order. */
+  private deferredCalls: Array<ToolCall> = [];
 
   constructor(
     store: StoreAdapter,
@@ -1137,6 +1903,7 @@ export class Agent {
     observer: Observer,
     prompt_machine: PromptMachine,
     private runtimeContext?: (signal?: AbortSignal) => Promise<Array<Message>>,
+    private framework?: AgentFrameworkHooks,
   ) {
     this.store = store;
     this.executor = executor;
@@ -1145,13 +1912,161 @@ export class Agent {
     this.prompt_machine = prompt_machine;
   }
 
-  async ask(message: Message, handOver?: HandOverFunction, signal?: AbortSignal) {
+  async ask(message: Message, handOver?: HandOverFunction, signal?: AbortSignal, onMessageSaved?: () => Promise<void>) {
+
+    // A suspended turn nobody resumed still holds its queued calls. The
+    // conversation is moving on without it, so they will not run. After a
+    // restart they are only in history, and are read back to be reported.
+    if (!this.deferredCalls.length && (await this.pendingToolCalls()).length) {
+      const messages = await this.context.getMessages();
+      this.deferredCalls = queuedCallsSince(messages, latestTrigger(messages));
+    }
+    await this.dropDeferredCalls("abandoned");
 
     // Inbox: inject resolved items (persisted) and build transient blocking reminder
-    await this.injectResolvedInboxItems();
-    const pendingBlockingMessage = await this.buildPendingBlockingMessage();
-    
+    await this.injectResolvedInboxItems("request");
+    if (this.framework?.beforeRequest) {
+      const preamble = await this.framework.beforeRequest(await this.context.getMessages(), signal);
+      // Save before honouring an abort: drained events have left the queue,
+      // so history is now the only place they exist.
+      if (preamble.length) await this.context.appendMessages(preamble);
+      if (signal?.aborted) throw new AbortError();
+    }
+    let pendingBlockingMessage = await this.buildPendingBlockingMessage();
+    const frozen = this.framework?.frozenContext ? await this.framework.frozenContext(signal) : [];
+    if (signal?.aborted) throw new AbortError();
+
     await this.context.appendMessages([message]);
+    // Event wakes commit their queue receipt only once history owns the message.
+    await onMessageSaved?.();
+
+    return this.loop({ trigger: message, frozen, pendingBlockingMessage }, handOver, signal);
+  }
+
+  /**
+   * The calls from the latest tool step that have no result yet, when only
+   * tool results came after that step: what a turn suspended at a deferred
+   * permission left behind. Empty when there is nothing to resume, including
+   * when the conversation has moved on since.
+   */
+  async pendingToolCalls(): Promise<ToolCall[]> {
+    const messages = await this.context.getMessages();
+    let step = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].sender === "agent" && messages[i].tool_calls?.length) { step = i; break; }
+    }
+    if (step < 0) return [];
+    const after = messages.slice(step + 1);
+    if (after.some((m) => !m.tool_results?.length)) return [];
+    const calls = messages[step].tool_calls ?? [];
+    const answered = new Set(after.flatMap((m) => (m.tool_results ?? []).map((r) => r.call_id)));
+    // Without ids, results can't be matched to calls: only an untouched step can resume.
+    if (calls.some((call) => !call.id)) return after.length ? [] : [...calls];
+    return calls.filter((call) => !answered.has(call.id));
+  }
+
+  /**
+   * Carry on a turn that stopped at its tool calls (`TurnSuspended`): run the
+   * calls that have no result yet, then continue the loop as the turn would
+   * have. Permissions are checked as usual, so a host that has the person's
+   * decision stores it first (`store.setPermission`). Returns undefined when
+   * there is nothing to resume.
+   */
+  async resumeToolCalls(handOver?: HandOverFunction, signal?: AbortSignal): Promise<ModelPromptResult | undefined> {
+    const pending = await this.pendingToolCalls();
+    if (!pending.length) return undefined;
+    await this.injectResolvedInboxItems("request");
+    const pendingBlockingMessage = await this.buildPendingBlockingMessage();
+    const frozen = this.framework?.frozenContext ? await this.framework.frozenContext(signal) : [];
+    if (signal?.aborted) throw new AbortError();
+    const messages = await this.context.getMessages();
+    const trigger = latestTrigger(messages);
+    // After a restart the queue is gone, but the acknowledgements are in history.
+    if (!this.deferredCalls.length) this.deferredCalls = queuedCallsSince(messages, trigger);
+    for (const call of pending) this.executor.addToolCallToStack(call);
+    return this.loop({ trigger, frozen, pendingBlockingMessage, toolsFirst: true }, handOver, signal);
+  }
+
+  /**
+   * Run the turn's steps, then settle the calls to `deferred` tools it
+   * queued: they run once the turn has its final response, and are dropped
+   * when it is aborted or fails. A suspended turn is not over, so its queue
+   * waits for `resumeToolCalls`.
+   */
+  private async loop(
+    state: { readonly trigger?: Message; readonly frozen: Array<Message>; pendingBlockingMessage: Message | null; readonly toolsFirst?: boolean },
+    handOver?: HandOverFunction,
+    signal?: AbortSignal,
+  ): Promise<ModelPromptResult> {
+    let result: ModelPromptResult;
+    try {
+      result = await this.steps(state, handOver, signal);
+    } catch (error) {
+      if (!isTurnSuspended(error)) {
+        const aborted = signal?.aborted || (error instanceof Error && error.name === "AbortError");
+        // The turn's own error is the one to surface.
+        await this.dropDeferredCalls(aborted ? "aborted" : "failed").catch(() => undefined);
+      }
+      throw error;
+    }
+    await this.runDeferredCalls(handOver, signal);
+    return result;
+  }
+
+  private async runDeferredCalls(handOver?: HandOverFunction, signal?: AbortSignal): Promise<void> {
+    if (!this.deferredCalls.length) return;
+    if (this.framework?.beforeDeferredCalls) {
+      try {
+        await this.framework.beforeDeferredCalls(signal);
+      } catch (error) {
+        const aborted = signal?.aborted || (error instanceof Error && error.name === "AbortError");
+        await this.dropDeferredCalls(aborted ? "aborted" : "failed").catch(() => undefined);
+        // The reply was cut short, not the turn: it still has its response.
+        if (aborted) return;
+        throw error;
+      }
+    }
+    // Interrupted while the reply was being delivered: the calls don't run.
+    if (signal?.aborted) return this.dropDeferredCalls("aborted");
+    const calls = this.deferredCalls;
+    this.deferredCalls = [];
+    for (const call of calls) this.executor.addToolCallToStack(call);
+    const results = await this.executor.executeToolStack(handOver, signal, undefined, undefined, { settling: true });
+    // An abort while one call runs stops the stack: the calls behind it never start.
+    if (results.length < calls.length) {
+      results.push(...await this.executor.dropDeferredCalls(calls.slice(results.length), "aborted"));
+    }
+    await this.context.appendMessages([deferredToolResultsMessage(results)]);
+  }
+
+  private async dropDeferredCalls(reason: DeferredDropReason): Promise<void> {
+    const calls = this.deferredCalls;
+    if (!calls.length) return;
+    this.deferredCalls = [];
+    const results = await this.executor.dropDeferredCalls(calls, reason);
+    // Saved so the next turn knows the calls it was told were queued never ran.
+    await this.context.appendMessages([deferredToolResultsMessage(results)]);
+  }
+
+  /**
+   * The tools a model request is offered: each tool's `include`, then each
+   * group's filter over its tools still in play, then the framework's filter.
+   */
+  private async selectTools(messages: ReadonlyArray<Message>, signal?: AbortSignal): Promise<ToolSelection> {
+    const registered = [...this.executor.tools];
+    const context: ToolSelectionContext = { messages, tools: registered, signal };
+    return { tools: await selectToolsFor(registered, context, this.framework?.filterTools), context };
+  }
+
+  private async steps(
+    state: { readonly trigger?: Message; readonly frozen: Array<Message>; pendingBlockingMessage: Message | null; readonly toolsFirst?: boolean },
+    handOver?: HandOverFunction,
+    signal?: AbortSignal,
+  ): Promise<ModelPromptResult> {
+    const { trigger, frozen } = state;
+    let { pendingBlockingMessage } = state;
+    // A resumed turn starts at the tool step it stopped at.
+    let toolsFirst = state.toolsFirst ?? false;
 
     // Per-request turn counter to prevent runaway loops.
     // The observer's session-level counter is still incremented for stats.
@@ -1159,77 +2074,97 @@ export class Agent {
 
     while (true) {
       if (signal?.aborted) throw new AbortError();
+      // The tools this step's model call was offered; its calls may use only these.
+      let offered: ToolSelection | undefined;
 
-      let messages = await this.context.getMessages();
-      messages = [...messages]
+      if (!toolsFirst) {
+        let messages = await this.context.getMessages();
+        messages = frozen.length ? insertBeforeTrigger(messages, trigger, frozen) : [...messages]
 
-      // Keep framework reminders after complete tool call/result bundles.
-      // They do not establish a conversational turn boundary or enter history.
-      if (pendingBlockingMessage) {
-        messages.push(pendingBlockingMessage)
-      }
+        // Keep framework reminders after complete tool call/result bundles.
+        // They do not establish a conversational turn boundary or enter history.
+        if (pendingBlockingMessage) {
+          messages.push(pendingBlockingMessage)
+        }
 
-      if (requestTurns >= this.observer.MAX_TURNS) {
-        const errorMsg: Message = {
-          sender: "agent",
-          text: `Reached the maximum number of turns (${this.observer.MAX_TURNS}) for this request. Please send a new message to continue.`,
-        };
-        await this.context.appendMessages([errorMsg]);
-        return { messages: [errorMsg], tokens_in: 0, tokens_out: 0 } as ModelPromptResult;
-      }
+        const maxTurns = this.observer.MAX_TURNS;
+        if (requestTurns >= maxTurns) {
+          const errorMsg: Message = {
+            sender: "agent",
+            text: `Reached the maximum number of turns (${maxTurns}) for this request. Please send a new message to continue.`,
+          };
+          await this.context.appendMessages([errorMsg]);
+          return { messages: [errorMsg], tokens_in: 0, tokens_out: 0 } as ModelPromptResult;
+        }
 
-      // Dynamic state belongs at the tail, leaving the system prompt and
-      // persisted conversation prefix unchanged. Refresh between tool steps.
-      if (this.runtimeContext) messages.push(...await this.runtimeContext(signal));
-      if (signal?.aborted) throw new AbortError();
+        // Dynamic state belongs at the tail, leaving the system prompt and
+        // persisted conversation prefix unchanged. Refresh between tool steps.
+        if (this.runtimeContext) messages.push(...await this.runtimeContext(signal));
+        if (signal?.aborted) throw new AbortError();
 
-      let results = await this.prompt_machine.run(
-        messages,
-        this.executor.tools,
-        signal,
-      );
+        offered = await this.selectTools(messages, signal);
+        let results = await this.prompt_machine.run(
+          messages,
+          offered.tools,
+          signal,
+        );
 
-      if (signal?.aborted) throw new AbortError();
+        if (signal?.aborted) throw new AbortError();
 
-      let should_compact = await this.observer.isCompactionImminent()
+        let should_compact = await this.observer.isCompactionImminent()
 
-      const messages_with_tool_calls = results.messages.filter(
-        (m) => (m.tool_calls?.length ?? 0) > 0,
-      );
+        const messages_with_tool_calls = results.messages.filter(
+          (m) => (m.tool_calls?.length ?? 0) > 0,
+        );
 
-      const has_tool_calls = messages_with_tool_calls.length != 0 
+        const has_tool_calls = messages_with_tool_calls.length != 0 
 
-      if (should_compact && has_tool_calls) {
-        // so that model results with tool calls are fully resolved, and the model has the full information to make decisions
-        await this.observer.runCompactionNow()
-      }
-      await this.context.appendMessages(results.messages);
-      await this.observer.addTokensConsumed({
-        tokens_in: results.tokens_in ?? 0,
-        tokens_out: results.tokens_out ?? 0,
-        ...(results.cache_creation_input_tokens != null && {
-          cache_creation_input_tokens: results.cache_creation_input_tokens,
-        }),
-        ...(results.cache_read_input_tokens != null && {
-          cache_read_input_tokens: results.cache_read_input_tokens,
-        }),
-      });
-      await this.observer.turnComplete();
-      requestTurns++;
+        if (should_compact && has_tool_calls) {
+          // so that model results with tool calls are fully resolved, and the model has the full information to make decisions
+          await this.observer.runCompactionNow(trigger)
+        }
+        await this.context.appendMessages(results.messages);
+        await this.observer.addTokensConsumed({
+          tokens_in: results.tokens_in ?? 0,
+          tokens_out: results.tokens_out ?? 0,
+          ...(results.cache_creation_input_tokens != null && {
+            cache_creation_input_tokens: results.cache_creation_input_tokens,
+          }),
+          ...(results.cache_read_input_tokens != null && {
+            cache_read_input_tokens: results.cache_read_input_tokens,
+          }),
+        });
+        await this.observer.turnComplete();
+        requestTurns++;
 
       
 
-      if (messages_with_tool_calls.length == 0) {
-        return results;
-      }
+        if (messages_with_tool_calls.length == 0) {
+          return results;
+        }
 
-      for (const message of messages_with_tool_calls) {
-        for (const tool_call of message.tool_calls ?? []) {
-          this.executor.addToolCallToStack(tool_call);
+        for (const message of messages_with_tool_calls) {
+          for (const tool_call of message.tool_calls ?? []) {
+            this.executor.addToolCallToStack(tool_call);
+          }
         }
       }
+      toolsFirst = false;
+      // A resumed turn made no model call here: select against history as it stands.
+      offered ??= await this.selectTools(await this.context.getMessages(), signal);
 
-      let tool_results = await this.executor.executeToolStack(handOver, signal);
+      let tool_results: Array<ToolResult>;
+      try {
+        tool_results = await this.executor.executeToolStack(handOver, signal, offered.tools.map((tool) => tool.name), offered.context, {
+          queue: (call) => { this.deferredCalls.push(call); },
+        });
+      } catch (error) {
+        // The calls that ran before the deferred one keep their results in history.
+        if (isTurnSuspended(error) && error.completed.length) {
+          await this.context.appendMessages([{ sender: "user", text: "tool results", tool_results: [...error.completed] }]);
+        }
+        throw error;
+      }
 
       if (signal?.aborted) throw new AbortError();
 
@@ -1245,13 +2180,21 @@ export class Agent {
       };
       await this.context.appendMessages([toolResultMessage]);
 
-      await this.observer.tryCompaction();
+      // Things that happened while the tools ran join the loop now, once:
+      // inbox items resolved mid-request and spontaneous events.
+      if (await this.injectResolvedInboxItems("loop")) {
+        pendingBlockingMessage = await this.buildPendingBlockingMessage();
+      }
+      const events = this.framework?.drainEvents ? await this.framework.drainEvents(signal) : [];
+      if (events.length) await this.context.appendMessages(events);
+
+      await this.observer.tryCompaction(trigger);
     }
   }
 
-  private async injectResolvedInboxItems() {
+  private async injectResolvedInboxItems(phase: "request" | "loop"): Promise<boolean> {
     const resolved = await this.context.getResolvedInboxItems();
-    if (resolved.length === 0) return;
+    if (resolved.length === 0) return false;
 
     const inboxMessage: Message = {
       sender: "user",
@@ -1267,6 +2210,12 @@ export class Agent {
     for (const item of resolved) {
       await this.context.updateInboxItem(item.id, { status: "consumed" });
     }
+    await this.observer.notifySubscribers("inbox_injected", {
+      ids: resolved.map((item) => item.id),
+      tags: resolved.map((item) => item.tag),
+      phase,
+    });
+    return true;
   }
 
   private async buildPendingBlockingMessage(): Promise<Message | null> {
@@ -1280,6 +2229,7 @@ export class Agent {
     return {
       sender: "user",
       framework_context: "inbox",
+      transient: true,
       text: `[Inbox: ${pendingBlocking.length} blocking item(s) still pending — ` +
         `you cannot proceed with actions that depend on these results]\n` +
         pendingBlocking.map((item) =>

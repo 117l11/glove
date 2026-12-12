@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/memory");
 
 export default async function MemoryPage() {
   return (
@@ -498,14 +501,24 @@ const curator = new Glove({ /* ... */ })
       </table>
 
       <p>
-        <code>useContext</code> registers a live context provider. Before each
-        model iteration, including after tool results, Glove calls
+        <code>useContext</code> registers a live{" "}
+        <a href="/docs/runtime-context">context provider</a>. By default, before
+        each model iteration, including after tool results, Glove calls{" "}
         <code>adapter.render()</code> and appends a transient user-role message
         at the model-input tail. Forms and goals use the same mechanism.
         The system prompt and saved history remain unchanged, preserving the
         stable prefix for caching. Subscribers receive <code>runtime_context</code>
         events. Requires glove-core 4.0 or newer; proxies forward
         <code>addContextProvider</code> and <code>getRuntimeContext</code>.
+      </p>
+
+      <p>
+        Pass <code>delivery</code> to change when it arrives:{" "}
+        <code>useContext(glove, adapter, &#123; delivery: &quot;request&quot; &#125;)</code>{" "}
+        reads it once per request, and <code>delivery: &quot;history&quot;</code> saves
+        it to the conversation only when it changes (key <code>glove.context</code>,
+        or give each history-delivered mount its own <code>key</code>). Requires
+        glove-core 4.4. See <a href="/docs/runtime-context#delivery">Delivery</a>.
       </p>
 
       {/* ------------------------------------------------------------------ */}
@@ -861,6 +874,40 @@ useResourcesCurator(glove, resources);`}
           a read-only directory still needs its index maintained.
         </li>
       </ul>
+
+      <h3>Choosing tools per request</h3>
+
+      <p>
+        <code>tools: {"{ allow, deny }"}</code> is fixed when the helper folds
+        the surface. Every <code>use*</code> helper (
+        <code>useMemoryReader</code>, <code>useMemoryCurator</code>, the
+        episodic and resources pairs, <code>useContext</code>) also takes{" "}
+        <code>include(tool, ctx)</code> and <code>filter(tools, ctx)</code>. They
+        run before every model request, after <code>tools</code> has applied,
+        and choose which of the folded tools that request is offered. Each call
+        passes them as one group for the tools it folds; with neither, all of
+        them are offered.
+      </p>
+
+      <CodeBlock
+        language="typescript"
+        code={`// Offer the write tools only once the person has asked to save something.
+const writes = /_(write|edit|mkdir|move|set_metadata)$/;
+
+useResourcesCurator(glove, resources, {
+  tools: { deny: ["remove"] },
+  include: (tool, { messages }) =>
+    !writes.test(tool.name) ||
+    messages.some((m) => m.sender === "user" && /\\b(save|file|note)\\b/i.test(m.text)),
+});`}
+      />
+
+      <p>
+        A tool left out of a request is refused if the model calls it anyway.{" "}
+        <code>useContext</code> keeps injecting the pinned snapshot whichever of
+        its tools are offered. See{" "}
+        <a href="/docs/per-request">Per-request tools</a>.
+      </p>
 
       {/* ------------------------------------------------------------------ */}
       <h2>Embedding lifecycle</h2>

@@ -83,12 +83,15 @@ export {
   // Tool allowlisting
   selectTools,
   selectFoldArgs,
+  groupFoldArgs,
 } from "./tools";
 export type {
   ToolSelection,
   MemoryToolOptions,
   FoldTarget,
   ContextEnableTarget,
+  UseContextOptions,
+  MemoryContextDelivery,
   FormEnableTarget,
   UseFormRunnerConfig,
   FormReaderOptions,

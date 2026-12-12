@@ -2,7 +2,7 @@
 
 ## Boundary rule
 
-Foundry exposes concepts that belong to an agentic application. Its execution engine is private and replaceable.
+Foundry exposes concepts that belong to an agentic application. Its execution engine is private and replaceable. Agent jobs run in a separate managed Station 3 daemon process; the Foundry control process does not construct a runner. See [execution](execution.md) for the process boundary and lifecycle.
 
 ```text
 file-routed code definitions           durable data
@@ -164,6 +164,40 @@ coordination data, not private memory or credentials.
 Session loops and goal continuation are composable
 agent policy over this data and normal scheduled activations. They do not introduce
 a second scheduler, memory store, filesystem, or agent loop.
+
+## Durable addressed events
+
+Foundry's controller journals events before dispatch. A target is an exact agent instance and owned conversation. Direct durable-worker messages, task starts and updates, and inbound transmissions share this layer. The data adapter atomically claims target-scoped event IDs and stores pending, acknowledged or expired records; completed IDs remain for deduplication. The file adapter persists them across controller restarts.
+
+The controller owns wake/defer deadlines and conversation admission. A live process receives native Glove events; a new event turn calls `processEvents` rather than synthesizing a user message. The internal execution envelope carries events separately from the application payload. Runtime-context providers continue to expose changing snapshots, including open durable-worker tasks. A local handoff directory is a transient transport, not an inbox or a durability boundary.
+
+A successful execution result carries consumed-event receipts. The controller reconciles those receipts before replaying unfinished delivery on startup. A crash can repeat work between a side effect and acknowledgment, so delivery is at least once and effects should use event IDs for idempotency. Archival retains pending events; worker purge removes the owned journal and deduplication records. See [durable subagents](./durable-subagents.md) for authoring, policy, permissions and lifecycle details.
+
+## Handled events and delivery receipts
+
+By default a run consumes the events it was given: the default turn when it injects them, a custom handler when it returns. `context.onEvent(handler, match?)` opts a run into explicit acknowledgement for addressed events (agent messages and transmissions; delegation, mesh and approval deliveries keep their own paths). Matching events that started the run, and matching events that arrive through the run's mailbox while the handler is registered, go to the handler one at a time. Only `ack()` adds an event to the run's consumed receipts. The run waits for handler calls in flight before it reports them. On close, an unacknowledged event that arrived mid-run is handed back to the runtime and follows its idle policy; one that started the run stays pending and is part of the next run's events, which avoids a wake loop.
+
+`prepareEvent` on a definition runs when the run's Glove event queue is taken for a turn. `say` replaces the content the turn sees; `suppress` acknowledges without injecting; a throw keeps the event queued, unacknowledged, and reports it in the result's `retryEventIds`. The controller then delivers it again after an exponential delay (1s to 5 minutes), instead of handing it straight back to wake another run.
+
+`voiceCall({ events })` combines both on a live call. Its handler records a delivery receipt per event in the data adapter's receipt namespace (`claimEventReceipt`, `putEventReceipt`, `getEventReceipt`, `listEventReceipts`), which is separate from workspace entries. The receipt is written before each step with an effect: `dispatching` before the provider is asked, `accepted` after it took the text, the transcript message id after the framework-event line is written, `redirecting` with an event-derived `effectId` before a late-chat effect, `redirected` after. A redelivered event is handled from its receipt: `accepted`, `suppressed` and `redirected` are acknowledged without speaking; `redirecting` retries the same effect; `dispatching` from another run or call generation is held, never replayed and never redirected; `queued` waits for a pause or for the late-chat policy. "Accepted" is local transport acceptance, not audible delivery. Receipts are written in the child process, so the data adapter must be constructible there from `foundry.application.ts`.
+
+## Schedule occurrences
+
+The controller owns every timer: one-shot schedules, sleeps and recurring schedules. Station's scheduler is not used, so no schedule state lives in the execution daemon. An activation persists `nextOccurrenceAt`, the scheduled time of the next occurrence it owes, together with `scheduleRevision`, a hash of the configuration that cursor belongs to (target, message, payload, timing). Status and timestamp writes never change the revision, and neither does the order a store returns object keys in: the hash is taken over JSON with every object's keys sorted, so a PostgreSQL `jsonb` column is fine. A revision stored by 0.10.0, which hashed keys in stored order, still matches its configuration (with the timing keys in any order) and is kept as stored, so the ids of occurrences claimed under it do not change.
+
+When the cursor comes due, under the activation lock, the controller:
+
+1. builds the occurrence: id `occurrence_<sha256(activationId, revision, scheduledFor)>`, the request with `source.occurrenceId` and `source.scheduledFor`, status `pending` (or `skipped` under `misfire: "skip"`);
+2. claims it with `claimScheduleOccurrence`, an insert-if-absent;
+3. only then writes the activation with the cursor moved to the next occurrence (journal first: a crash before this step fires the same id again, and the claim deduplicates it);
+4. admits it to the conversation gate like any other message and records `accepted` with the run id;
+5. when that run settles, records `completed`, `failed` or `cancelled`.
+
+On startup the controller first hands over every `pending` or `accepted` occurrence whose activation is still active under the same revision (others become `cancelled` with reason `paused`, `cancelled` or `superseded`), then re-arms activations from their stored cursor. A crash after a run's side effect but before its outcome is stored delivers the occurrence again with the same id, so delivery is at least once and effects should key on `source.occurrenceId`. A run stopped by a clean shutdown is not an outcome either: the next start delivers its occurrence again.
+
+Pause, cancel and update cancel the activation's `pending` occurrences under the same lock that fires them, so a stale configuration never fires after it was replaced; an `accepted` recurring run finishes, and a one-shot's run is cancelled with it. Resume starts the cursor again from now.
+
+The bundled adapters keep every open occurrence and the latest 100 terminal ones per activation. A data adapter without the occurrence methods gets an in-memory journal: occurrences are visible while the process runs but a crash can lose one.
 
 ## Working environment and REPL boundary
 

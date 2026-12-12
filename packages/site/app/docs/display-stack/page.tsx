@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/display-stack");
 
 export default async function DisplayStackPage() {
   return (
@@ -82,7 +85,7 @@ export const weatherTool: ToolConfig = {
     // Show a weather card — tool keeps running
     await display.pushAndForget({ input: weather });
 
-    return weather;
+    return { status: "success", data: weather };
   },
 
   // The React component that renders the card
@@ -335,9 +338,10 @@ export const confirmAction: ToolConfig = {
     const confirmed = await display.pushAndWait({ input });
 
     // Execution resumes here after the user responds
-    return confirmed
-      ? "User confirmed the action."
-      : "User cancelled the action.";
+    return {
+      status: "success",
+      data: confirmed ? "User confirmed the action." : "User cancelled the action.",
+    };
   },
 
   render({ data, resolve }: SlotRenderProps) {
@@ -459,7 +463,7 @@ export const searchProducts: ToolConfig = {
   });
 
   // Both pushes happened, user submitted payment — create the order
-  return await createOrder(cart, paymentDetails);
+  return { status: "success", data: await createOrder(cart, paymentDetails) };
 },`}
       />
 
@@ -510,10 +514,10 @@ export const gloveClient = new GloveClient({
       <CodeBlock
         filename="lib/swap-display.ts"
         language="typescript"
-        code={`import { Glove, Displaymanager } from "glove-core";
+        code={`import { Glove, DisplayManager } from "glove-core";
 
-const sidebar = new Displaymanager();
-const modal = new Displaymanager();
+const sidebar = new DisplayManager();
+const modal = new DisplayManager();
 
 const agent = new Glove({
   store, model, displayManager: sidebar, systemPrompt,

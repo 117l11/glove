@@ -1,4 +1,6 @@
-# Foundry production integration — release handoff
+# Historical Foundry production integration — release handoff
+
+> This is the September 9 snapshot. See [the execution release handoff](./execution-release.md) for the current Station 3, browser/sandbox and shared-daemon candidate.
 
 Verified on 9 September 2026 with Node 22.18. This is a **tested release candidate, not a published release or a guarantee for an untested production application**.
 
@@ -36,7 +38,7 @@ The Glove Foundry and Glove skills guided integration against native primitives 
 
 | Surface | Result |
 | --- | --- |
-| Entire publish build graph | Passed, including ordered legacy Glovebox dependencies; no publishing command run |
+| Entire publish build graph | Passed; no publishing command run |
 | Foundry runtime suite | 80 passed, including real completed/cancelled worker process cleanup |
 | New initializer and existing scaffold tests | 11 passed; terminal policy, flags, piped setup, invalid options, Next.js preservation, versions, and all four package-manager dispatch paths |
 | Interactive terminal | Selected minimal starter and npm; confirmed generation; separately cancelled with Ctrl+C and verified no output directory |

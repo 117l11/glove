@@ -9,6 +9,16 @@ export default function GoalsPage() {
   return (
     <div className="docs-content">
       <h1>Dynamic goals</h1>
+      <div className="docs-note">
+        <span className="docs-note-icon">◆</span>
+        <p>
+          <strong>Start here:</strong> building an agent that pursues an objective
+          and collects what is missing? See{" "}
+          <a href="/docs/goal-oriented-agents">Goal-oriented agents &amp;
+          collecting information</a> for when to use goals, forms or facts, and a
+          complete agent that combines them.
+        </p>
+      </div>
       <p>
         Goals in <code>glove-memory</code> describe what the agent is working
         toward. Each program contains ordered goals with stable keys,
@@ -124,6 +134,15 @@ await runner.update({
         the full runner. For custom text or voice surfaces, use
         <code> GoalRunner</code> and <code>buildGoalRunnerTools</code> directly.
       </p>
+      <p>
+        <code>tools</code> is fixed when the runner mounts. The config also
+        takes <code>include(tool, ctx)</code> and{" "}
+        <code>filter(tools, ctx)</code>, which run before every model request
+        and choose which of the mounted goal tools that request is offered, for
+        example <code>glove_goal_revise</code> only after the user has said
+        something that changes the plan. With neither, every mounted tool is
+        offered. See <a href="/docs/per-request">Per-request tools</a>.
+      </p>
 
       <h2 id="lifecycle">Configure the agent as goals progress</h2>
       <p>
@@ -199,10 +218,38 @@ await runner.update({
         later effects and a mounted request waits to be retried before running
         the model. All workers sharing a scope use the same hooks.
       </p>
+      <h2 id="delivery">How goals reach the model</h2>
+      <p>
+        The runner renders goals as XML, so the model can tell goal state apart
+        from the conversation around it. Every value is escaped:
+      </p>
+      <CodeBlock language="xml" code={`<goals program="client-intake" version="2" status="active" active_goal="updates">
+<guidance>Record what is known without repeating settled questions. …</guidance>
+<goal ordinal="1" key="identity" status="completed"><title>Confirm identity</title></goal>
+<goal ordinal="2" key="updates" status="active">
+<title>Matter updates</title>
+<objective>Collect changes since the previous conversation</objective>
+<item key="changes" status="pending">New developments</item>
+</goal>
+</goals>`} />
+      <p>
+        <code>delivery</code> decides when it arrives. The default,{" "}
+        <code>&quot;iteration&quot;</code>, re-reads it before every model call.{" "}
+        <code>&quot;request&quot;</code> reads it once per request.{" "}
+        <code>&quot;history&quot;</code> saves it to the conversation, before the
+        next request&apos;s message, once per goal version. It then ages into the
+        background like any other message, never rides on a tool-step prompt, and
+        the model can reason over it without calling{" "}
+        <code>glove_goal_status</code>. When the agent updates a goal mid-request,
+        the tool result already says so; the new version is saved before the next
+        request. If compaction hides the saved goals, they are saved again.
+      </p>
+      <CodeBlock language="typescript" code={`useGoalRunner(glove, adapter, { scope, delivery: "history" });`} />
+
       <h2 id="forms">Compose with forms and context</h2>
       <p>
-        Goals, forms, and context append independent transient user-role snapshots
-        at the model-input tail before each iteration, including after tools.
+        By default goals, forms, and context append independent transient user-role
+        snapshots at the model-input tail before each iteration, including after tools.
         The system prompt and saved conversation stay unchanged. External changes
         appear on the next iteration. <code>refresh()</code> explicitly runs
         preparation, transition recovery, and host configuration.

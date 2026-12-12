@@ -14,7 +14,7 @@ npm install glove-core
 
 ```typescript
 import { Glove } from "glove-core/glove";
-import { Displaymanager } from "glove-core/display-manager";
+import { DisplayManager } from "glove-core/display-manager";
 import { SqliteStore } from "glove-core";
 import { createAdapter } from "glove-core/models/providers";
 import { z } from "zod";
@@ -28,7 +28,7 @@ const model = createAdapter({
 const app = new Glove({
   store: new SqliteStore({ dbPath: "./glove.db", sessionId: "my-session" }),
   model,
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: {
     compaction_instructions: "Summarize the conversation so far.",
@@ -75,7 +75,7 @@ class MemoryStore implements StoreAdapter {
 const agent = new Glove({
   store: new MemoryStore("my-session"),
   model,
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: { compaction_instructions: "Summarize the conversation." },
 }).build();
@@ -100,6 +100,7 @@ const model = createAdapter({
 | `openai` | `OPENAI_API_KEY` | `gpt-4.1` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
 | `openrouter` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4` |
+| `vercel` | `AI_GATEWAY_API_KEY` (or `VERCEL_OIDC_TOKEN`) | `anthropic/claude-sonnet-4` |
 | `gemini` | `GEMINI_API_KEY` | `gemini-3.6-flash` |
 | `minimax` | `MINIMAX_API_KEY` | `MiniMax-M2.5` |
 | `kimi` | `MOONSHOT_API_KEY` | `kimi-k2.5` |
@@ -117,7 +118,7 @@ The main `glove-core` barrel includes native dependencies (better-sqlite3). For 
 | `glove-core` | Everything (barrel) | No |
 | `glove-core/core` | Core types, Agent, PromptMachine, Executor, Observer | Yes |
 | `glove-core/glove` | Glove builder class | Yes |
-| `glove-core/display-manager` | Displaymanager | Yes |
+| `glove-core/display-manager` | DisplayManager | Yes |
 | `glove-core/tools/task-tool` | Task tool factory | Yes |
 | `glove-core/models/anthropic` | AnthropicAdapter | No |
 | `glove-core/models/openai-compat` | OpenAICompatAdapter | No |
@@ -132,7 +133,7 @@ sent to fallback providers.
 ## Key exports
 
 - **`Glove`** — Builder class. Chain `.fold()` to register tools, `.addSubscriber()` for events, `.build()` to get a runnable agent.
-- **`Displaymanager`** — Slot-based UI state manager. `pushAndWait` blocks tool execution; `pushAndForget` doesn't.
+- **`DisplayManager`** — Slot-based UI state manager. `pushAndWait` blocks tool execution; `pushAndForget` doesn't.
 - **`SqliteStore`** — SQLite-backed conversation store.
 - **`createAdapter`** — Unified provider factory for all supported LLMs.
 - **`AnthropicAdapter`** / **`OpenAICompatAdapter`** — Direct model adapter classes.
@@ -164,7 +165,7 @@ The core defines four pluggable adapter interfaces:
 - **`ModelAdapter`** — LLM provider (`prompt`, `setSystemPrompt`)
 - **`StoreAdapter`** — Persistence layer (`getMessages`, `appendMessages`, `getTokenCount`, `resetCounters`, etc.). Full message history is preserved across compaction — `resetCounters()` resets token and turn counts without deleting messages.
 - **`DisplayManagerAdapter`** — UI slot management (`pushAndWait`, `pushAndForget`, `subscribe`)
-- **`SubscriberAdapter`** — Typed event observer. The `record` method is generic over a `SubscriberEvent` discriminated union (`text_delta`, `tool_use`, `tool_use_result`, `model_response`, `model_response_complete`, `compaction_start`, `compaction_end`).
+- **`SubscriberAdapter`** — Typed event observer. The `record` method is generic over a `SubscriberEvent` discriminated union (`turn_start`, `turn_end`, `text_delta`, `tool_use`, `tool_use_start`, `tool_use_result`, `model_response`, `model_response_complete`, `compaction_start`, `compaction_end`, and more). Streamed events carry the `request_id` of the model request they came from. A subscriber that sets `modelRequests: true` also gets `model_request` (the system prompt, messages and tools a model call is sent) and `model_request_end` (its outcome, response and tokens), for tracing what a model saw at each step.
 
 ## Documentation
 
@@ -181,7 +182,9 @@ MIT
 
 Register changing external state with `glove.addContextProvider(async signal => renderCurrentState(signal))`. The method returns an unregister function and works before or after `build()`. Before each model iteration (including after tools), Glove appends nonempty provider output as transient user-role messages after saved history. Providers compose in registration order; failures stop the model call. System instructions and stored conversation messages remain unchanged, preserving the stable prefix for provider caching.
 
-`await glove.getRuntimeContext(signal?)` resolves the same snapshots for external runtimes. Subscribers receive a `runtime_context` event containing detached `messages`. Runnable wrappers must forward both APIs. Registration remains local to the runnable; adapters own durable state. This API requires glove-core 4.0 or newer.
+Providers may return text or native `ContentPart[]` (for example, an image observation from an optional mount). Content parts use the same portable representation as user messages; core does not acquire media or depend on a browser/backend. Empty strings and arrays are omitted.
+
+`await glove.getRuntimeContext(signal?)` resolves the same snapshots for external runtimes. Subscribers receive a `runtime_context` event containing detached `messages`; media parts become text placeholders so raw bytes and signed URLs do not enter telemetry. Runnable wrappers must forward both APIs. Registration remains local to the runnable; adapters own durable state. This API requires glove-core 4.0 or newer.
 
 ### Migrating to core 4
 
@@ -190,6 +193,12 @@ See the [copyable runtime migration guide](MIGRATION-4.md) for wrappers, custom 
 Standard `Glove` users keep the same mounting calls and upgrade core together with glove-memory 2. Custom runnable implementations must implement `addContextProvider` and `getRuntimeContext`; custom builders must implement `addContextProvider`. Transparent wrappers forward these methods to the underlying Glove instance. Custom execution loops resolve and append runtime context before each model iteration. Exhaustive subscriber-event handlers must accept `runtime_context`.
 
 No model/storage adapter or saved-data migration is required. Code that previously read dynamic goals/forms/context from `getSystemPrompt()` must use `getRuntimeContext()` instead. Voice users upgrading to glove-voice-s2s 0.3 must await `refreshSession()` and handle its errors.
+
+### Awaited event turns
+
+`emitEvent` delivers spontaneous events into the running loop or applies the idle policy. A durable host that owns wake scheduling can configure `events: { policy: () => "defer", deferTimeoutMs: Infinity }`, enqueue events with `emitEvent`, and call `await glove.processEvents(signal)` to run the queued events without a synthetic user request. It shares the normal turn queue, preparation, runtime context and event formatter; it returns the model result (or `undefined` for an empty queue) and propagates failures. Runnable wrappers must forward `processEvents` alongside `emitEvent` and the context APIs.
+
+Core's default event queue remains in memory. A durable host must persist acceptance, track consumption, and acknowledge successful work separately. Foundry provides that controller-owned journal, explicit targeting and restart recovery through `runtime.emitEvent`/`client.emitEvent` and durable worker messaging.
 
 ### Framework context and turn boundaries
 

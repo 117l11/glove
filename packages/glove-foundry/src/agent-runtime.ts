@@ -1,15 +1,21 @@
+import { createAgentMessagingTool, refreshDurableAuthority } from "./durable-subagents.js";
 import { pathToFileURL } from "node:url";
 import type {
+  AgentEvent,
   DefineSkillArgs,
   DefineSubAgentArgs,
   GloveFoldArgs,
+  IGloveRunnable,
   InboxItem,
   ModelAdapter,
+  ModelSource,
   SubscriberAdapter,
   SubscriberEvent,
   SubscriberEventDataMap,
 } from "glove-core";
-import { Glove } from "glove-core";
+import { Glove, isTurnSuspended } from "glove-core";
+import { isGenericDelivery, type FoundryHandledEvent } from "./event-delivery.js";
+import { builtinAllowed, FOUNDRY_BUILTINS_MOUNTED_EVENT, isFoundryBuiltin, type FoundryBuiltinsPolicy } from "./builtins.js";
 import { mountFoundryGuidance } from "./guidance.js";
 import { mountMesh } from "glove-mesh";
 import { Effect } from "effect";
@@ -24,6 +30,7 @@ import {
   EMPTY_CAPABILITY_REGISTRY,
   installRegistry,
   isInboxCapableStore,
+  type FoundryInstalledApp,
   mountAgentDefinitionMemory,
   type FoundryMemorySelection,
 } from "./capabilities.js";
@@ -31,6 +38,7 @@ import {
   FOUNDRY_APPLICATION_ENV,
   FOUNDRY_EVENT_PREFIX,
   FOUNDRY_EXECUTION_MARKER,
+  FOUNDRY_RUN_PROCESS_EVENT,
   defineAgentFromModule,
   internalAgentName,
   resolveResolvable,
@@ -43,13 +51,36 @@ import {
   type FoundryMeshConfig,
   type FoundryExecutionContext,
   type Resolvable,
+  type PerRequest,
+  compactionConfigOf,
+  hostedMeshOptions,
+  isMeshTransport,
 } from "./definition.js";
+import { FOUNDRY_MODEL_REQUESTS_ENV, requestTracer } from "./request-trace.js";
+import {
+  FOUNDRY_CORE_COMMAND_DIRECTORY_ENV,
+  createFoundryCoreCommandRequest,
+  waitForFoundryCoreCommandResult,
+} from "./core-command-result.js";
+import {
+  createMeshTools,
+  isOpenThread,
+  isTakenOverBy,
+  renderOpenThreads,
+  renderOwnThread,
+  threadFromContext,
+  type FoundryMeshCommand,
+  type FoundryMeshMessage,
+  type FoundryMeshThread,
+  type PendingMeshReply,
+} from "./mesh.js";
 import {
   mountFoundrySurfaces,
   type FoundryLayerSelection,
   type FoundrySubscriberSelection,
   type FoundrySurfaceContext,
 } from "./surfaces.js";
+import { assemblyRecorder, FOUNDRY_ASSEMBLY_COMPOSED_EVENT } from "./assembly-trace.js";
 import {
   FOUNDRY_CORE_COMMAND_EVENT,
   createFoundryCoreTools,
@@ -89,9 +120,41 @@ import {
 } from "./workbench.js";
 import {
   FOUNDRY_APPROVAL_DIRECTORY_ENV,
+  FOUNDRY_APPROVAL_POLICY_ENV,
   FoundryApprovalDisplayManager,
+  readApprovalPolicy,
   withFoundryPermissions,
+  type FoundryApproval,
 } from "./approval.js";
+import {
+  FOUNDRY_CONVERSATION_LEASE_EVENT,
+  FOUNDRY_CONVERSATION_LISTEN_EVENT,
+  FOUNDRY_MAILBOX_DIRECTORY_ENV,
+  createDelegatorTools,
+  createWorkerTools,
+  delegationFromContext,
+  RunEventQueue,
+  deliveryEvent,
+  deliveryOf,
+  renderDeliveries,
+  formatRunEvents,
+  isDelegationUpdate,
+  isOpenDelegation,
+  normalizeDelegates,
+  openRunMailbox,
+  renderOpenDelegations,
+  waitForConversationLease,
+  type FoundryConversationDelivery,
+  type FoundryDelegate,
+  type FoundryDelegation,
+  type FoundryDelegationCommand,
+  type FoundryDelegationReply,
+  type FoundryDelegationUpdate,
+  type PendingQuestion,
+  type RunMailbox,
+} from "./delegation.js";
+
+const DEFAULT_ANSWER_WAIT_MS = 90_000;
 
 const INBOX_ITEMS_SCHEMA = z.array(z.object({
   id: z.string().min(1),
@@ -142,6 +205,22 @@ async function hydrateInbox(
   });
 }
 
+/** A decision on a durable approval, delivered to the conversation that asked (see runtime.resolveApproval). */
+export function approvalDecisionOf(delivery: FoundryConversationDelivery): Pick<FoundryApproval, "id" | "toolName" | "toolInput" | "toolCallId" | "status"> | undefined {
+  const event = delivery.durable?.event;
+  if (event?.source !== "foundry:approval" || event.kind !== "approval.decided") return undefined;
+  const approval = (event.metadata as { approval?: Partial<FoundryApproval> } | undefined)?.approval;
+  if (typeof approval?.id !== "string" || typeof approval.toolName !== "string") return undefined;
+  if (approval.status !== "approved" && approval.status !== "denied") return undefined;
+  return {
+    id: approval.id,
+    toolName: approval.toolName,
+    toolInput: approval.toolInput,
+    status: approval.status,
+    ...(typeof approval.toolCallId === "string" ? { toolCallId: approval.toolCallId } : {}),
+  };
+}
+
 function extractOutput(result: unknown): unknown {
   if (result == null || typeof result !== "object") return result;
   const object = result as Record<string, unknown>;
@@ -175,12 +254,31 @@ function writeAgentEvent(type: string, data: unknown): Promise<void> {
 }
 
 function executionSubscriber(): SubscriberAdapter {
+  // Each model request is recorded compactly; see request-trace.ts.
+  const trace = requestTracer();
   return {
+    modelRequests: process.env[FOUNDRY_MODEL_REQUESTS_ENV] !== "off",
     async record<T extends SubscriberEvent["type"]>(
       eventType: T,
       data: SubscriberEventDataMap[T],
     ): Promise<void> {
-      await writeAgentEvent(eventType, data);
+      if (eventType === "model_request" || eventType === "model_request_end") {
+        // Recording a request must never fail the model call it describes.
+        let recorded: unknown;
+        try {
+          recorded = eventType === "model_request"
+            ? trace.request(data as SubscriberEventDataMap["model_request"])
+            : trace.end(data as SubscriberEventDataMap["model_request_end"]);
+        } catch (cause) {
+          recorded = {
+            request_id: (data as { request_id?: unknown }).request_id,
+            unrecorded: cause instanceof Error ? cause.message : String(cause),
+          };
+        }
+        await writeAgentEvent(eventType, recorded);
+      } else {
+        await writeAgentEvent(eventType, data);
+      }
     },
   };
 }
@@ -274,27 +372,79 @@ async function executeSpawned(
   return spawned;
 }
 
+/**
+ * Bracket the run so the runtime knows when this process has let go of the
+ * conversation. A cancel only sends SIGTERM, which this process handles by
+ * aborting cooperatively, so it can keep running (an unAbortable tool, async
+ * cleanup) after Station already reports the run cancelled. Steering waits
+ * for "released" before it starts the replacement turn.
+ */
 async function runDefinition(
   definition: FoundryAgentDefinition,
   id: string,
   runtimeValue: unknown,
 ): Promise<FoundryResult> {
-  const envelope = runtimeValue as {
+  await writeAgentEvent(FOUNDRY_RUN_PROCESS_EVENT, { state: "acquired" }).catch(() => undefined);
+  try {
+    return await executeDefinition(definition, id, runtimeValue);
+  } finally {
+    await writeAgentEvent(FOUNDRY_RUN_PROCESS_EVENT, { state: "released" }).catch(() => undefined);
+  }
+}
+
+async function executeDefinition(
+  definition: FoundryAgentDefinition,
+  id: string,
+  runtimeValue: unknown,
+): Promise<FoundryResult> {
+  let envelope = runtimeValue as {
     readonly request: FoundryRequest;
     readonly agent: AgentInstance;
     readonly conversation: Conversation;
+    readonly events?: ReadonlyArray<FoundryConversationDelivery>;
+    readonly eventTurn?: boolean;
     readonly activations?: ReadonlyArray<FoundryActivationRecord>;
+    readonly delegations?: ReadonlyArray<FoundryDelegation>;
+    readonly threads?: ReadonlyArray<unknown>;
+    /** The runtime admitted this run, so it already holds its conversation. */
+    readonly conversationLease?: true;
   };
-  const request = envelope.request;
-  const input = request;
+  const expiredDeliveries = (envelope.events ?? []).filter((delivery) => delivery.durable?.event.expiresAt && Date.parse(delivery.durable.event.expiresAt) <= Date.now());
+  const expiredIds = new Set(expiredDeliveries.map((delivery) => delivery.durable!.id));
+  envelope = { ...envelope, events: (envelope.events ?? []).filter((delivery) => !delivery.durable || !expiredIds.has(delivery.durable.id)) };
+  let request = envelope.request;
+  if (envelope.eventTurn && expiredIds.size) {
+    if (!envelope.events!.length) return { status: "completed", value: null, agentId: request.agentId, conversationId: request.conversationId, workspaceId: request.workspaceId, consumedEventIds: [...expiredIds] };
+    request = { ...request, message: renderDeliveries(envelope.events!) };
+    envelope = { ...envelope, request };
+  }
+  let input = request;
   const runId = process.env.STATION_SIGNAL_RUN_ID ?? "unknown";
   const subscriber = executionSubscriber();
   const abortController = new AbortController();
   const onTerminate = (): void => abortController.abort();
   process.once("SIGTERM", onTerminate);
+  // One run at a time per conversation: a run the runtime did not admit (a
+  // schedule firing) waits here, before it reads any history, for its turn.
+  const leaseDirectory = process.env[FOUNDRY_MAILBOX_DIRECTORY_ENV];
+  if (!envelope.conversationLease && leaseDirectory) {
+    try {
+      await writeAgentEvent(FOUNDRY_CONVERSATION_LEASE_EVENT, { conversationId: request.conversationId });
+      await waitForConversationLease(leaseDirectory, runId, abortController.signal);
+    } catch (cause) {
+      process.removeListener("SIGTERM", onTerminate);
+      throw cause;
+    }
+  }
   let disposeSurfaces: (() => Promise<void>) | undefined;
   const cleanups: Array<() => void | Promise<void>> = [];
   const application = await loadRuntimeApplication();
+  if (envelope.agent.durableSubagent && application.data) {
+    const refreshed = await refreshDurableAuthority(definition, envelope.agent, application.data);
+    request = { ...request, context: { ...request.context, durableMemoryOwners: refreshed.owners } };
+    envelope = { ...envelope, request, agent: refreshed.agent };
+    input = request;
+  }
   const storeFactory = definition.store ?? application.conversationStore;
   const store = storeFactory
     ? await storeFactory({
@@ -341,10 +491,19 @@ async function runDefinition(
       agentInstance: envelope.agent,
       conversation: envelope.conversation,
       activations: Object.freeze([...(envelope.activations ?? [])]),
+      delegations: Object.freeze([...(envelope.delegations ?? [])]),
+      ...(delegationFromContext(envelope.conversation.context)
+        ? { delegation: delegationFromContext(envelope.conversation.context)! }
+        : {}),
+      threads: Object.freeze([...((envelope.threads ?? []) as ReadonlyArray<FoundryMeshThread>)]),
+      ...(threadFromContext(envelope.conversation.context)?.to.agentId === envelope.agent.id
+        ? { thread: threadFromContext(envelope.conversation.context)! }
+        : {}),
       data,
       input,
       message,
       messageInput: request.message,
+      events: (envelope.events ?? []).map(deliveryEvent),
       messageText: message.text,
       history,
       messages,
@@ -370,7 +529,7 @@ async function runDefinition(
 
     const [model, systemPrompt, displayManager, compactionLimit, compactionInstructions, maxTurns] =
       await Promise.all([
-        resolveOptional("model", definition.model, HANDLER_ONLY_MODEL),
+        resolveOptional<ModelSource>("model", definition.model, HANDLER_ONLY_MODEL),
         resolveOptional("systemPrompt", definition.systemPrompt, ""),
         resolveOptional(
           "displayManager",
@@ -384,37 +543,73 @@ async function runDefinition(
             workspaceId: request.workspaceId,
             signal: abortController.signal,
             emit: controls.emit,
+            policy: readApprovalPolicy(process.env[FOUNDRY_APPROVAL_POLICY_ENV]),
           }),
         ),
-        resolveOptional<number | undefined>("compactionLimit", definition.compactionLimit, undefined),
-        resolveOptional("compactionInstructions", definition.compactionInstructions, "Preserve goals, decisions, unresolved work, tool results, and pending inbox items."),
-        resolveOptional<number | undefined>("maxTurns", definition.maxTurns, undefined),
+        resolveOptional<PerRequest<number> | undefined>("compactionLimit", definition.compactionLimit, undefined),
+        resolveOptional<PerRequest<string>>("compactionInstructions", definition.compactionInstructions, "Preserve goals, decisions, unresolved work, tool results, and pending inbox items."),
+        resolveOptional<PerRequest<number> | undefined>("maxTurns", definition.maxTurns, undefined),
       ]);
-    const base = new Glove({
+    // The controller owns durable idle wake/defer timers across process lifetimes.
+    // A run never wakes itself: an event that arrives while no turn runs waits
+    // for the run's next request, and delegation deliveries still waiting
+    // when the run ends go back to the runtime.
+    // Journal ids of events withheld because preparing them failed, by event id.
+    const withheld = new Map<string, string>();
+    const prepareEvent = definition.prepareEvent;
+    const eventQueue = new RunEventQueue(prepareEvent ? {
+      applies: (delivery) => isGenericDelivery(delivery) && !approvalDecisionOf(delivery),
+      prepare: async (event, delivery) => {
+        const prepared = await prepareEvent(delivery.durable?.event ?? event, {
+          runId, definitionId: id, agentId: request.agentId, conversationId: request.conversationId,
+          workspaceId: request.workspaceId, eventRecordId: delivery.durable?.id ?? event.id, signal: abortController.signal,
+        });
+        withheld.delete(event.id);
+        return prepared;
+      },
+      suppressed: (delivery, reason) => {
+        const event = deliveryEvent(delivery);
+        forwarded.delete(event.id);
+        consumed([delivery]);
+        controls.emit({ type: "foundry.event.suppressed", data: { id: delivery.durable?.id ?? event.id, reason } });
+      },
+      failed: (event, cause) => {
+        const delivery = deliveryOf(event);
+        if (delivery?.durable) withheld.set(event.id, delivery.durable.id);
+        controls.emit({ type: "foundry.event.prepare.failed", data: { id: event.id, message: cause instanceof Error ? cause.message : String(cause) } });
+      },
+    } : undefined);
+    const builder = new Glove({
       ...(runtimeStore ? { store: runtimeStore } : {}),
+      events: { queue: eventQueue, policy: () => "defer", deferTimeoutMs: Infinity, formatter: formatRunEvents },
       model,
       displayManager,
       systemPrompt,
       serverMode: definition.serverMode ?? true,
       ...(definition.maxRetries !== undefined ? { maxRetries: definition.maxRetries } : {}),
       ...(definition.maxConsecutiveErrors !== undefined ? { maxConsecutiveErrors: definition.maxConsecutiveErrors } : {}),
-      compaction_config: {
-        compaction_instructions: compactionInstructions,
-        ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
-        ...(compactionLimit !== undefined ? { compaction_context_limit: compactionLimit } : {}),
-      },
+      compaction_config: compactionConfigOf({ instructions: compactionInstructions, maxTurns, limit: compactionLimit }),
       ...(definition.enableToolResultSummary !== undefined
         ? { enableToolResultSummary: definition.enableToolResultSummary }
         : {}),
-    }).build();
+    });
+    const toolFilters = definition.filterTools === undefined
+      ? []
+      : typeof definition.filterTools === "function" ? [definition.filterTools] : definition.filterTools;
+    for (const filter of toolFilters) builder.filterTools((tools, context) => filter(tools, context, assemblyContext));
+    const base = builder.build();
     base.addSubscriber(subscriber);
+    // Which step folded which tool, for the inspector's Composition view.
+    const assembly = assemblyRecorder(base);
+    assembly.mark("glove", "Glove built-ins");
 
-    const [tools, hooks, skills, subagents, memory, inboxItems, layers, subscribers, calls, playbooks, schedules, mesh, workingEnvironment, repl] =
+    const [tools, hooks, skills, subagents, delegates, memory, inboxItems, layers, subscribers, calls, playbooks, schedules, mesh, workingEnvironment, repl] =
       await Promise.all([
         resolveOptional<ReadonlyArray<GloveFoldArgs<any>>>("tools", definition.tools, []),
         resolveOptional<ReadonlyArray<FoundryHookDefinition>>("hooks", definition.hooks, []),
         resolveOptional<ReadonlyArray<DefineSkillArgs>>("skills", definition.skills, []),
         resolveOptional<ReadonlyArray<DefineSubAgentArgs>>("subagents", definition.subagents, []),
+        resolveOptional<ReadonlyArray<FoundryDelegate>>("delegates", definition.delegates, []),
         resolveOptional<ReadonlyArray<FoundryMemorySelection>>("memory", definition.memory, []),
         definition.inboxes
           ? resolveAgentValue<ReadonlyArray<InboxItem>, FoundryRequest>(
@@ -429,7 +624,8 @@ async function runDefinition(
         resolveOptional<ReadonlyArray<FoundryCall>>("calls", definition.calls, []),
         resolveOptional<ReadonlyArray<ComposedAgentPlaybook>>("playbooks", definition.playbooks, []),
         resolveOptional<ReadonlyArray<FoundryScheduleDefinition>>("schedules", definition.schedules, []),
-        resolveOptional<FoundryMeshConfig | undefined>("mesh", definition.mesh, undefined),
+        // Your own mesh transport; the mesh Foundry hosts is mounted below.
+        resolveOptional<FoundryMeshConfig | undefined>("mesh", isMeshTransport(definition.mesh) ? definition.mesh : undefined, undefined),
         resolveOptional<FoundryWorkingEnvironmentDefinition | undefined>("workingEnvironment", definition.workingEnvironment, undefined),
         resolveOptional<FoundryReplDefinition | undefined>("repl", definition.repl, undefined),
       ]);
@@ -503,7 +699,22 @@ async function runDefinition(
       data: { count: desiredSchedules.length, names: desiredSchedules.map((item) => item.name) },
     });
     const effectiveInstallations = [...installations];
-    for (const tool of createFoundryCoreTools(assemblyContext, desiredSchedules)) base.fold(tool);
+    // Which built-ins this run gets. A withheld built-in is never folded, so
+    // the model never sees it; the controller is told what was mounted and
+    // refuses commands only a withheld tool could send.
+    const builtinsPolicy = await resolveOptional<FoundryBuiltinsPolicy | undefined>("builtins", definition.builtins, undefined);
+    const builtinOn = builtinAllowed(builtinsPolicy);
+    const mountedBuiltins: string[] = [];
+    const foldBuiltin = (tool: GloveFoldArgs<any>): void => {
+      if (!builtinOn(tool.name)) return;
+      if (isFoundryBuiltin(tool.name)) mountedBuiltins.push(tool.name);
+      base.fold(tool);
+    };
+    for (const tool of createFoundryCoreTools(assemblyContext, desiredSchedules, {
+      playbooks: desiredPlaybooks,
+      applications: registry.capabilities.applications,
+    })) foldBuiltin(tool);
+    assembly.mark("foundry-core", "Foundry core tools");
     const applicationTransmissionTools = createInstalledApplicationTransmissionTools(
       assemblyContext,
       registry.capabilities.applications,
@@ -511,6 +722,7 @@ async function runDefinition(
       desiredPlaybooks,
     );
     for (const tool of applicationTransmissionTools) base.fold(tool);
+    assembly.mark("transmissions", "App transmissions");
     if (applicationTransmissionTools.length > 0) {
       controls.emit({
         type: "foundry.application.transmission-tools.mounted",
@@ -523,15 +735,272 @@ async function runDefinition(
     for (const hook of hooks) base.defineHook(hook.name, hook.handler);
     for (const skill of skills) base.defineSkill(skill);
     for (const subagent of subagents) base.defineSubAgent(subagent);
+    assembly.mark("definition", "Definition tools, skills and subagents");
 
+    // Delegation: hand work to sibling agents, and hear back.
+    const mailboxDirectory = process.env[FOUNDRY_MAILBOX_DIRECTORY_ENV];
+    const emitDelegationCommand = (command: FoundryDelegationCommand): void => {
+      controls.commands.push(command);
+      controls.emit({ type: FOUNDRY_CORE_COMMAND_EVENT, data: command });
+    };
+    // Deliveries the turn has not read yet, by event id.
+    const forwarded = new Map<string, FoundryConversationDelivery>();
+    const initialDeliveries = envelope.eventTurn ? envelope.events ?? [] : [];
+    const consumedEventIds = new Set<string>(expiredIds);
+    const consumed = (deliveries: ReadonlyArray<FoundryConversationDelivery>): void => {
+      for (const delivery of deliveries) if (delivery.durable) consumedEventIds.add(delivery.durable.id);
+    };
+    // Addressed events handed to `onEvent` handlers and not acknowledged yet, by
+    // journal id. Only a handler's `ack()` consumes one.
+    const heldEvents = new Map<string, { readonly delivery: FoundryConversationDelivery; readonly initial: boolean }>();
+    // Events that started the run and went to a handler instead of the turn.
+    const routedInitial = new Set<FoundryConversationDelivery>();
+    const eventCalls = new Set<Promise<void>>();
+    // Set once the default turn has the run's initial events.
+    let initialForwarded = false;
+    const settleEventCalls = async (): Promise<void> => {
+      while (eventCalls.size) await Promise.allSettled([...eventCalls]);
+    };
+    // Build may replace the assembled runnable. Hold arrivals until the final
+    // recipient and its receipt subscriber are ready, including during build.
+    let eventRecipient: IGloveRunnable | undefined;
+    const bufferedDeliveries = initialDeliveries.length ? [] : [...envelope.events ?? []];
+    const forwardDeliveries = async (deliveries: ReadonlyArray<FoundryConversationDelivery>): Promise<void> => {
+      if (!eventRecipient) { bufferedDeliveries.push(...deliveries); return; }
+      for (const delivery of deliveries) {
+        // A decision reaching a turn that moved on: the tool may be called again,
+        // with that exact input, and the person's answer stands.
+        const decision = approvalDecisionOf(delivery);
+        if (decision) await runtimeStore?.setPermission?.(decision.toolName, decision.status === "approved" ? "granted" : "denied", decision.toolInput);
+        // The controller owns idle policy; seeding must not start a second,
+        // unawaited wake on an independently built runnable's default policy.
+        const event = { ...deliveryEvent(delivery), whenIdle: "defer" as const };
+        forwarded.set(event.id, delivery);
+        await eventRecipient.emitEvent(event);
+      }
+    };
+
+    // What this run has heard about, or said to, delegations it lists as open.
+    const heard = new Map<string, FoundryDelegationUpdate | "replied">();
+    const pendingQuestion: PendingQuestion = {};
+    const ownDelegation = assemblyContext.delegation?.workerAgentId === request.agentId
+      ? assemblyContext.delegation
+      : undefined;
+    let runMailbox: RunMailbox | undefined;
+    const mailbox = (): RunMailbox => {
+      if (!mailboxDirectory) {
+        throw new Error("Foundry cannot deliver to this run without its parent runtime.");
+      }
+      if (!runMailbox) {
+        runMailbox = openRunMailbox({
+          directory: mailboxDirectory,
+          conversationId: request.conversationId,
+          report: (state) =>
+            writeAgentEvent(FOUNDRY_CONVERSATION_LISTEN_EVENT, { state }).catch(() => undefined),
+          consumed,
+          sink: {
+            async forward(deliveries) {
+              await forwardDeliveries(deliveries);
+            },
+            async release() {
+              // Handler calls still running may yet acknowledge what they hold.
+              await settleEventCalls();
+              // An event that arrived mid-run goes back to the runtime; one that
+              // started the run is already in the next run's events.
+              const back = [...heldEvents].filter(([, held]) => !held.initial);
+              for (const [id] of back) heldEvents.delete(id);
+              // An event whose preparation failed is retried by the runtime
+              // after a delay, not handed straight back to wake another run.
+              const retrying = new Set(withheld.keys());
+              const unread = await this.reclaim(() => true);
+              return [...back.map(([, held]) => held.delivery), ...unread.filter((delivery) => !retrying.has(deliveryEvent(delivery).id))];
+            },
+            async reclaim(match) {
+              const buffered = bufferedDeliveries.filter(match);
+              for (let i = bufferedDeliveries.length - 1; i >= 0; i--) if (match(bufferedDeliveries[i]!)) bufferedDeliveries.splice(i, 1);
+              const taken = await eventQueue.reclaim(match);
+              for (const { id } of taken) forwarded.delete(id);
+              return [...buffered, ...taken.map(({ delivery }) => delivery)];
+            },
+          },
+        });
+        const opened = runMailbox;
+        cleanups.push(() => opened.close());
+      }
+      return runMailbox;
+    };
+    const deliverySubscriber: SubscriberAdapter = {
+      async record(type, data) {
+        if (type === "event_dropped") {
+          const id = (data as { id: string }).id;
+          const delivery = forwarded.get(id);
+          if (delivery) { consumed([delivery]); forwarded.delete(id); }
+          return;
+        }
+        if (type !== "event_injected") return;
+        for (const id of (data as { ids: string[] }).ids) {
+          const delivery = forwarded.get(id);
+          if (!delivery) continue;
+          forwarded.delete(id);
+          consumed([delivery]);
+          if (isDelegationUpdate(delivery)) heard.set(delivery.delegationId, delivery);
+          else if (delivery.kind === "reply" && pendingQuestion.current?.delegationId === delivery.delegationId) {
+            // The answer reached this run after all; it no longer waits on it.
+            pendingQuestion.current = undefined;
+          }
+        }
+      },
+    };
+    base.addSubscriber(deliverySubscriber);
+    const delegationTarget = {
+      definitionId: id,
+      agentId: request.agentId,
+      conversationId: request.conversationId,
+      workspaceId: request.workspaceId,
+      emit: emitDelegationCommand,
+    };
+    const startedHere: FoundryDelegation[] = [];
+    const durableNames = Object.keys(definition.durableSubagents ?? {});
+    const normalizedDelegates = normalizeDelegates([
+      ...delegates,
+      ...durableNames.filter((name) => !delegates.some((item) => (typeof item === "string" ? item : item.agent) === name)).map((name) => ({ agent: name, description: definition.durableSubagents![name]!.description ?? `Persistent ${name} worker.` })),
+    ]);
+    if (durableNames.length || envelope.agent.durableSubagent) foldBuiltin(createAgentMessagingTool(assemblyContext, durableNames, Boolean(envelope.agent.durableSubagent)));
+    const onReplied = (delegationId: string): void => {
+      heard.set(delegationId, "replied");
+    };
+    for (const tool of createDelegatorTools(delegationTarget, normalizedDelegates, (started) => {
+      const now = new Date().toISOString();
+      startedHere.push({
+        id: started.id,
+        to: started.to,
+        workerAgentId: "",
+        workspaceId: request.workspaceId,
+        from: { definitionId: id, agentId: request.agentId, conversationId: request.conversationId, runId },
+        task: started.task,
+        status: "working",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }, onReplied)) foldBuiltin(tool);
+    if (normalizedDelegates.length > 0 || assemblyContext.delegations.length > 0) {
+      base.addContextProvider(() =>
+        renderOpenDelegations(
+          [...assemblyContext.delegations.filter(isOpenDelegation), ...startedHere].flatMap((item) => {
+            const update = heard.get(item.id);
+            if (!update) return [item];
+            if (update === "replied") return [{ ...item, status: "working" as const }];
+            if (update.kind === "question") return [{ ...item, status: "waiting" as const, question: update.question }];
+            return [];
+          }),
+        ),
+      );
+      controls.emit({
+        type: "foundry.definition.delegates.loaded",
+        data: { delegates: normalizedDelegates.map((delegate) => delegate.agent), open: assemblyContext.delegations.length },
+      });
+    }
+    if (ownDelegation) {
+      const answerWaitMs = definition.answerWaitMs ?? DEFAULT_ANSWER_WAIT_MS;
+      const waitForReply = async (timeoutMs: number): Promise<FoundryDelegationReply | null> =>
+        mailboxDirectory
+          ? mailbox().waitForReply(ownDelegation.id, timeoutMs, abortController.signal)
+          : null;
+      for (const tool of createWorkerTools(delegationTarget, ownDelegation, {
+        answerWaitMs,
+        pending: pendingQuestion,
+        waitForReply,
+      })) foldBuiltin(tool);
+    }
+    // The mesh Foundry hosts: message peers (existing instances in the
+    // workspace) by id, and hear back through this run's mailbox.
+    const coreCommandDirectory = process.env[FOUNDRY_CORE_COMMAND_DIRECTORY_ENV];
+    const emitMeshCommand = (command: FoundryMeshCommand): void => {
+      controls.commands.push(command);
+      controls.emit({ type: FOUNDRY_CORE_COMMAND_EVENT, data: command });
+    };
+    /** Send a mesh command and wait for the runtime's answer. */
+    const callMesh = async (command: FoundryMeshCommand): Promise<unknown> => {
+      if (!coreCommandDirectory) throw new Error("Foundry cannot answer mesh calls without its parent runtime.");
+      const pending = await createFoundryCoreCommandRequest(coreCommandDirectory, {
+        id: command.id,
+        runId,
+        type: "mesh",
+        timeoutMs: 60_000,
+      });
+      emitMeshCommand(command);
+      return waitForFoundryCoreCommandResult(coreCommandDirectory, pending, abortController.signal, { cleanup: true });
+    };
+    /** Wait in this run for the next message from an agent. Start it before sending. */
+    const waitFrom = (agentId: string, timeoutMs: number) => {
+      const stop = new AbortController();
+      const onAbort = (): void => stop.abort();
+      abortController.signal.addEventListener("abort", onAbort, { once: true });
+      const message = (mailboxDirectory
+        ? mailbox().waitForMesh(agentId, timeoutMs, stop.signal)
+        : Promise.resolve(null)
+      ).finally(() => abortController.signal.removeEventListener("abort", onAbort));
+      return { message, cancel: () => stop.abort() };
+    };
+    const pendingReply: PendingMeshReply = {};
+    const ownThread = assemblyContext.thread;
+    const hostedMesh = hostedMeshOptions(definition.mesh);
+    if (ownDelegation || normalizedDelegates.length || durableNames.length) assembly.mark("delegation", "Delegation");
+    // A person took this agent's side of its thread over: it has no mesh here.
+    const meshHosted = Boolean(hostedMesh && (hostedMesh.mount?.(assemblyContext) ?? true))
+      && !(ownThread && isTakenOverBy(ownThread, request.agentId));
+    if (hostedMesh && meshHosted) {
+      // One group, so the filter decides over the mesh tools together.
+      const meshGroup = hostedMesh.include || hostedMesh.filter
+        ? { include: hostedMesh.include, filter: hostedMesh.filter }
+        : undefined;
+      for (const tool of createMeshTools({
+        definitionId: id,
+        agentId: request.agentId,
+        conversationId: request.conversationId,
+        workspaceId: request.workspaceId,
+        options: hostedMesh,
+        call: callMesh,
+        waitFrom,
+        pending: pendingReply,
+      })) foldBuiltin(meshGroup ? { ...tool, group: meshGroup } : tool);
+      controls.emit({
+        type: "foundry.mesh.mounted",
+        data: { open: assemblyContext.threads.length, thread: ownThread?.id ?? null },
+      });
+      assembly.mark("mesh", "Hosted mesh");
+    }
+    if (builtinsPolicy !== undefined) {
+      controls.emit({
+        type: FOUNDRY_BUILTINS_MOUNTED_EVENT,
+        data: { tools: mountedBuiltins, transmissionTools: applicationTransmissionTools.map((tool) => tool.name) },
+      });
+    }
+    if (hostedMesh || assemblyContext.threads.length > 0 || ownThread) {
+      base.addContextProvider(() => [
+        ownThread ? renderOwnThread(ownThread) : null,
+        renderOpenThreads(assemblyContext.threads.filter(isOpenThread)),
+      ].filter(Boolean).join("\n\n") || null);
+    }
+
+    // The run listens on its conversation for as long as it lasts: what
+    // arrives for it (delegation updates, inbound events on its thread) joins
+    // its turn at the next tool step, and the rest goes back to the runtime
+    // as the conversation's next run when this one ends.
+    if (mailboxDirectory) mailbox();
+
+    const installedApps: FoundryInstalledApp[] = [];
     const workbench = await mountFoundryWorkbench({
       glove: base,
       context: assemblyContext,
       ...(workingEnvironment ? { workingEnvironment } : {}),
       ...(repl ? { repl } : {}),
       deferRepl: Boolean(repl?.programmaticTools),
+      apps: () => installedApps,
+      toolFilters: toolFilters.length > 0,
     });
     cleanups.push(workbench.dispose);
+    assembly.mark("workbench", "Working environment");
 
     const callByName = new Map<string, FoundryCall>();
     const invoke = async (name: string, callInput: unknown): Promise<unknown> => {
@@ -569,11 +1038,71 @@ async function runDefinition(
       contextProviders: await resolveOptional("contextProviders", definition.contextProviders, []),
     });
     cleanups.push(async () => { try { await guidance.snapshot(); } finally { guidance.dispose(); } });
+    assembly.mark("guidance", "Goals, facts and forms");
     const callContext: FoundryExecutionContext<FoundryRequest> = {
       ...surfaceContext,
       ...guidance.handles,
+      events: assemblyContext.events,
+      delegations: assemblyContext.delegations,
+      agentInstance: assemblyContext.agentInstance,
+      conversation: assemblyContext.conversation,
+      data: assemblyContext.data,
       installations: effectiveInstallations,
+      onCleanup: (cleanup) => { cleanups.push(cleanup); },
       invoke,
+      onDelegationUpdate: (handler: (updates: ReadonlyArray<FoundryDelegationUpdate>) => void | Promise<void>) => {
+        const stop = mailbox().onUpdates(handler);
+        cleanups.push(stop);
+        return stop;
+      },
+      onMeshMessage: (handler: (messages: ReadonlyArray<FoundryMeshMessage>) => void | Promise<void>) => {
+        const stop = mailbox().onMesh(handler);
+        cleanups.push(stop);
+        return stop;
+      },
+      eventTurn: envelope.eventTurn ?? false,
+      onEvent: (handler: (event: FoundryHandledEvent) => void | Promise<void>, match?: (event: AgentEvent) => boolean) => {
+        const senderEvent = (delivery: FoundryConversationDelivery): AgentEvent => delivery.durable?.event ?? deliveryEvent(delivery);
+        const accepts = (delivery: FoundryConversationDelivery): boolean =>
+          isGenericDelivery(delivery) && !approvalDecisionOf(delivery) && (!match || match(senderEvent(delivery)));
+        const calls = new Set<Promise<void>>();
+        let stopped = false;
+        const take = (delivery: FoundryConversationDelivery, initial: boolean): void => {
+          const event = senderEvent(delivery);
+          const id = delivery.durable?.id ?? event.id;
+          if (stopped || heldEvents.has(id)) return;
+          heldEvents.set(id, { delivery, initial });
+          const handled: FoundryHandledEvent = {
+            id, event, initial,
+            ack: () => { if (heldEvents.delete(id)) consumed([delivery]); },
+          };
+          const call = Promise.resolve()
+            .then(() => handler(handled))
+            .catch((cause: unknown) => {
+              controls.emit({ type: "foundry.event.handler.error", data: { id, message: cause instanceof Error ? cause.message : String(cause) } });
+            });
+          calls.add(call);
+          eventCalls.add(call);
+          void call.finally(() => { calls.delete(call); eventCalls.delete(call); });
+        };
+        // The events that started the run, unless the turn already has them.
+        if (!initialForwarded) {
+          for (const delivery of initialDeliveries) {
+            if (routedInitial.has(delivery) || !accepts(delivery)) continue;
+            routedInitial.add(delivery);
+            take(delivery, true);
+          }
+        }
+        const stopMailbox = mailbox().onEvents(accepts, async (delivery) => { take(delivery, false); });
+        const stop = async (): Promise<void> => {
+          if (stopped) { while (calls.size) await Promise.allSettled([...calls]); return; }
+          stopped = true;
+          await stopMailbox();
+          while (calls.size) await Promise.allSettled([...calls]);
+        };
+        cleanups.push(stop);
+        return stop;
+      },
     };
     for (const call of calls) {
       if (callByName.has(call.name)) throw new Error(`Duplicate Foundry call "${call.name}".`);
@@ -598,16 +1127,28 @@ async function runDefinition(
       }
     }
 
+    assembly.mark("calls", "Calls");
     disposeSurfaces = await mountFoundrySurfaces({
       registry: registry.native,
       layers,
       subscribers,
       context: surfaceContext,
     });
+    assembly.mark("surfaces", "Layers and subscribers");
     await Effect.runPromise(
       installRegistry({
         registry: registry.capabilities,
         installations: effectiveInstallations,
+        ...(envelope.agent.durableSubagent && application.data ? {
+          authorizeInstallation: (installation: import("./capabilities.js").AgentInstallation) => Effect.tryPromise({
+            try: async () => {
+              const refreshed = await refreshDurableAuthority(definition, envelope.agent, application.data!);
+              const current = refreshed.agent.installations.find((item) => item.kind === installation.kind && item.id === installation.id);
+              if (!current || current.accountId !== installation.accountId || JSON.stringify(current.config) !== JSON.stringify(installation.config)) throw new Error(`Installation "${installation.id}" changed or was revoked; start a new run.`);
+            },
+            catch: (cause) => cause,
+          }),
+        } : {}),
         context: {
           definitionId: id,
           agentId: request.agentId,
@@ -623,12 +1164,22 @@ async function runDefinition(
           messages,
           glove: base,
           store: base.store,
-          emit: controls.emit,
+          // Each installation's tools are folded just before it reports completing.
+          emit: (event) => {
+            if (event.type === "foundry.installation.completed") {
+              const installed = event.data as { kind?: string; id?: string };
+              assembly.mark("installation", installed.id ?? "installation", { keep: true, ...(installed.kind ? { kind: installed.kind } : {}), ...(installed.id ? { id: installed.id } : {}) });
+            }
+            controls.emit(event);
+          },
         },
         ...(definition.mcpAdapter ? { mcpAdapter: definition.mcpAdapter } : {}),
         ...(definition.accountSessions ? { accountSessions: definition.accountSessions } : {}),
+        onApp: (app) => { installedApps.push(app); },
+        onCleanup: (cleanup) => { cleanups.push(cleanup); },
       }),
     );
+    assembly.mark("mcp", "MCP servers");
     await Effect.runPromise(
       mountAgentDefinitionMemory({
         registry: registry.capabilities,
@@ -652,11 +1203,17 @@ async function runDefinition(
         },
       }),
     );
+    assembly.mark("memory", "Memory");
     if (definition.inboxes) {
       await hydrateInbox(base.store, inboxItems, controls.emit);
     }
     if (mesh) {
       await mountMesh(base, {
+        // Optional live mesh transport. Durable addressed delivery belongs to the controller journal.
+        delivery: mesh.delivery ?? "inbox",
+        ...(mesh.whenIdle ? { whenIdle: mesh.whenIdle } : {}),
+        ...(mesh.include ? { include: mesh.include } : {}),
+        ...(mesh.filter ? { filter: mesh.filter } : {}),
         adapter: mesh.adapter,
         identity: {
           id: mesh.identity?.id ?? request.agentId,
@@ -672,27 +1229,96 @@ async function runDefinition(
         },
       });
       cleanups.push(() => mesh.adapter.unregister());
+      assembly.mark("mesh", "Mesh transport");
     }
     if (definition.configure) {
       await resolveResolvable(definition.configure(base, callContext));
+      assembly.mark("configure", "configure()");
     }
     // Programmatic tool selection must see the complete live assembly: calls,
     // dynamic installations, memory, mesh, and configure-mounted surfaces.
     // Priming only after that selection also makes its capability catalog exact.
     await workbench.mountRepl();
+    assembly.mark("repl", "REPL");
     const glove = definition.build
       ? (await resolveResolvable(definition.build(base, assemblyContext))) ?? base
       : base;
+    if (glove !== base) assembly.mark("build", "build()", { glove });
+    if (glove !== base) {
+      // Wrappers can forward subscriber methods to base; remove before adding
+      // to avoid duplicate notifications in that case.
+      base.removeSubscriber(subscriber);
+      base.removeSubscriber(deliverySubscriber);
+      glove.addSubscriber(subscriber);
+      glove.addSubscriber(deliverySubscriber);
+    }
+    cleanups.push(() => { glove.removeSubscriber(subscriber); glove.removeSubscriber(deliverySubscriber); });
+    eventRecipient = glove;
+    controls.emit({
+      type: FOUNDRY_ASSEMBLY_COMPOSED_EVENT,
+      data: {
+        durationMs: assembly.elapsedMs(),
+        steps: assembly.steps,
+        tools: glove.tools.map((tool) => tool.name),
+        installations: effectiveInstallations.map((installation) => ({ kind: installation.kind, id: installation.id, ...(installation.accountId ? { accountId: installation.accountId } : {}) })),
+        apps: installedApps.map((app) => ({ id: app.id, description: app.description, ...(app.accountId ? { accountId: app.accountId } : {}), tools: app.tools })),
+        playbooks: desiredPlaybooks.map((playbook) => ({ id: playbook.id, ...(playbook.playbookName ? { name: playbook.playbookName } : {}) })),
+        schedules: desiredSchedules.map((schedule) => ({ name: schedule.name, timing: schedule.timing, enabled: schedule.enabled })),
+        delegates: normalizedDelegates.map((delegate) => ({ agent: delegate.agent, ...(delegate.description ? { description: delegate.description } : {}) })),
+        durableSubagents: durableNames,
+        openDelegations: assemblyContext.delegations.length,
+        ...(ownDelegation ? { delegation: { id: ownDelegation.id, from: ownDelegation.from.definitionId, task: ownDelegation.task } } : {}),
+        mesh: { hosted: meshHosted, transport: Boolean(mesh), threads: assemblyContext.threads.length, ...(ownThread ? { thread: ownThread.id } : {}) },
+        hooks: hooks.map((hook) => hook.name),
+        skills: skills.map((skill) => skill.name),
+        subagents: subagents.map((subagent) => subagent.name),
+        calls: calls.map((call) => ({ name: call.name, exposed: call.exposeToAgent ?? true })),
+        workingEnvironment: Boolean(workbench.workingEnvironment),
+        repl: Boolean(workbench.repl),
+        events: { initial: initialDeliveries.length, buffered: bufferedDeliveries.length },
+      },
+    });
+    await forwardDeliveries(bufferedDeliveries.splice(0));
     const runtimeContext = { ...callContext, glove };
+    let initialEventsPending = initialDeliveries.length > 0;
     const defaultRun = async (
       messageInput: FoundryMessageInput = assemblyContext.messageInput,
-    ) =>
-      extractOutput(
-        await glove.processRequest(
-          toGloveRequestInput(messageInput),
-          abortController.signal,
-        ),
-      );
+    ) => {
+      if (initialEventsPending && messageInput === assemblyContext.messageInput) {
+        initialEventsPending = false;
+        initialForwarded = true;
+        // A decided approval carries on the turn that stopped at its tool call.
+        const decisions = initialDeliveries.filter((delivery) => approvalDecisionOf(delivery));
+        if (decisions.length && glove.resumeToolCalls) {
+          for (const delivery of decisions) {
+            const decision = approvalDecisionOf(delivery)!;
+            await runtimeStore?.setPermission?.(decision.toolName, decision.status === "approved" ? "granted" : "denied", decision.toolInput);
+          }
+          const resumed = await glove.resumeToolCalls(abortController.signal);
+          // Delivery is at least once: a decision whose call already has its
+          // result was carried out before, so it starts no turn of its own.
+          const answered = resumed === undefined && runtimeStore
+            ? new Set((await runtimeStore.getMessages()).flatMap((message) => (message.tool_results ?? []).map((result) => result.call_id)))
+            : undefined;
+          const done = decisions.filter((delivery) => {
+            const callId = approvalDecisionOf(delivery)!.toolCallId;
+            return resumed !== undefined || (callId !== undefined && answered?.has(callId));
+          });
+          if (done.length) {
+            consumed(done);
+            const rest = initialDeliveries.filter((delivery) => !done.includes(delivery) && !routedInitial.has(delivery));
+            if (!rest.length) return resumed === undefined ? null : extractOutput(resumed);
+            await forwardDeliveries(rest);
+            return extractOutput(await glove.processEvents(abortController.signal));
+          }
+        }
+        // Nothing to resume in place (the conversation moved on): the decision arrives as an event.
+        // Events an `onEvent` handler took are its own to acknowledge.
+        await forwardDeliveries(initialDeliveries.filter((delivery) => !routedInitial.has(delivery)));
+        return extractOutput(await glove.processEvents(abortController.signal));
+      }
+      return extractOutput(await glove.processRequest(toGloveRequestInput(messageInput), abortController.signal));
+    };
     const spawn = async (
       messageInput: FoundryMessageInput = assemblyContext.messageInput,
     ): Promise<unknown> =>
@@ -709,26 +1335,53 @@ async function runDefinition(
       defaultHandler: defaultRun,
       spawn,
     };
-    const result = definition.run
-      ? await resolveResolvable(definition.run(glove, handlerContext))
-      : definition.handler
-        ? await resolveResolvable(definition.handler(handlerContext))
-        : definition.spawn
-          ? await spawn()
-          : await defaultRun();
+    let awaitingApproval: { readonly approvalId: string; readonly toolName: string } | undefined;
+    let result: unknown;
+    try {
+      result = definition.run
+        ? await resolveResolvable(definition.run(glove, handlerContext))
+        : definition.handler
+          ? await resolveResolvable(definition.handler(handlerContext))
+          : definition.spawn
+            ? await spawn()
+            : await defaultRun();
+    } catch (cause) {
+      // The turn stopped at a tool call whose approval is still open: the run
+      // suspends, and the decision resumes the conversation from that call.
+      const deferral = isTurnSuspended(cause) ? cause.deferral.data as { approvalId?: unknown; toolName?: unknown } | undefined : undefined;
+      if (typeof deferral?.approvalId !== "string") throw cause;
+      awaitingApproval = { approvalId: deferral.approvalId, toolName: String(deferral.toolName ?? "") };
+      // API callers read the value as the reply, so say what the run is waiting on.
+      result = `Waiting for approval to run ${awaitingApproval.toolName || "a tool"} (${awaitingApproval.approvalId}).`;
+    }
+    // Handler calls still running may yet acknowledge the events they hold.
+    await settleEventCalls();
+    // A handler that never ran the default turn finished with the run's events,
+    // except those it took with `onEvent`: only its `ack()` consumes those.
+    if (initialEventsPending) consumed(initialDeliveries.filter((delivery) => !routedInitial.has(delivery)));
     await guidance.snapshot();
     const sleep = [...controls.commands].reverse().find(
       (command: FoundryCoreCommand) => command.type === "sleep",
     );
+    const question = pendingQuestion.current;
+    const waiting = pendingReply.current;
     return {
-      status: sleep ? "suspended" : "completed",
+      status: sleep || question || waiting || awaitingApproval ? "suspended" : "completed",
       value: serializable(result),
+      ...(consumedEventIds.size ? { consumedEventIds: [...consumedEventIds] } : {}),
+      ...(withheld.size ? { retryEventIds: [...new Set(withheld.values())].filter((recordId) => !consumedEventIds.has(recordId)) } : {}),
       agentId: request.agentId,
       conversationId: request.conversationId,
       workspaceId: request.workspaceId,
-      ...(sleep && sleep.type === "sleep"
-        ? { suspension: { commandId: sleep.id, wakeAt: sleep.wakeAt } }
-        : {}),
+      ...(awaitingApproval
+        ? { suspension: { kind: "approval" as const, ...awaitingApproval } }
+        : question
+        ? { suspension: { kind: "question" as const, ...question } }
+        : waiting
+          ? { suspension: { kind: "mesh" as const, ...waiting } }
+        : sleep && sleep.type === "sleep"
+          ? { suspension: { commandId: sleep.id, wakeAt: sleep.wakeAt } }
+          : {}),
     };
   } finally {
     const failures: unknown[] = [];
@@ -765,22 +1418,30 @@ export function compileAgentDefinition(
     payload: z.unknown().optional(),
     context: z.record(z.string(), z.unknown()).optional(),
     source: z.object({
-      kind: z.enum(["direct", "transmission", "activation", "spawn", "background"]),
+      kind: z.enum(["direct", "transmission", "activation", "spawn", "background", "delegation", "agent-message", "mesh"]),
       id: z.string().optional(),
       provider: z.string().optional(),
       eventId: z.string().optional(),
       threadKey: z.string().optional(),
+      occurrenceId: z.string().optional(),
+      scheduledFor: z.string().optional(),
     }).optional(),
   });
   const executionEnvelope = z.object({
     [FOUNDRY_EXECUTION_MARKER]: z.literal(true),
     request: requestSchema,
+    events: z.array(z.custom<FoundryConversationDelivery>()).optional(),
+    eventTurn: z.boolean().optional(),
     agent: z.object({
       id: z.string(), definitionId: z.string(), workspaceId: z.string(),
+      provisioningKey: z.string().optional(),
+      name: z.string().optional(), description: z.string().optional(),
+      durableSubagent: z.object({ parentAgentId: z.string(), name: z.string(), status: z.enum(["active", "archived", "purged"]) }).optional(),
       context: z.record(z.string(), z.unknown()),
       installations: z.array(z.object({
         kind: z.enum(["tool", "application", "mcp"]),
         id: z.string(),
+        accountId: z.string().optional(),
         config: z.unknown().optional(),
       })),
       playbooks: z.array(z.object({
@@ -827,17 +1488,48 @@ export function compileAgentDefinition(
       createdByRunId: z.string(), lastRunId: z.string().optional(),
       createdAt: z.string(), updatedAt: z.string(),
     })).default([]),
+    delegations: z.array(z.object({
+      id: z.string(), to: z.string(), workerAgentId: z.string(), workspaceId: z.string(),
+      from: z.object({
+        definitionId: z.string(), agentId: z.string(), conversationId: z.string(), runId: z.string(),
+      }),
+      task: z.string(),
+      status: z.enum(["working", "waiting", "completed", "failed", "cancelled"]),
+      question: z.string().optional(), result: z.string().optional(), error: z.string().optional(),
+      createdAt: z.string(), updatedAt: z.string(),
+    })).default([]),
+    threads: z.array(z.record(z.string(), z.unknown())).default([]),
+    conversationLease: z.literal(true).optional(),
   });
   let builder = signal(internalAgentName(route))
     .input(executionEnvelope)
     .output(z.object({
+      consumedEventIds: z.array(z.string()).readonly().optional(),
+      retryEventIds: z.array(z.string()).readonly().optional(),
       status: z.enum(["completed", "suspended"]),
       value: z.unknown(),
       agentId: z.string(),
       conversationId: z.string(),
       workspaceId: z.string(),
-      suspension: z.object({ commandId: z.string(), wakeAt: z.string() }).optional(),
+      suspension: z.union([
+        z.object({ kind: z.literal("sleep").optional(), commandId: z.string(), wakeAt: z.string() }),
+        z.object({
+          kind: z.literal("question"),
+          commandId: z.string(),
+          delegationId: z.string(),
+          question: z.string(),
+        }),
+        z.object({
+          kind: z.literal("mesh"),
+          commandId: z.string(),
+          threadId: z.string(),
+          messageId: z.string(),
+        }),
+        z.object({ kind: z.literal("approval"), approvalId: z.string(), toolName: z.string() }),
+      ]).optional(),
     }));
+  if (definition.runTimeoutMs !== undefined) builder = builder.timeout(definition.runTimeoutMs);
+  if (definition.maxConcurrentRuns !== undefined) builder = builder.concurrency(definition.maxConcurrentRuns);
   const built = builder.run((value) =>
     runDefinition(definition, route, value),
   );

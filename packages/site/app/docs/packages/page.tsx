@@ -49,9 +49,8 @@ export default function PackagesPage() {
         <p>
           Everything below assumes you already have an agent — either a{" "}
           <code>Glove</code> builder or a built runnable. If not, start with the{" "}
-          <a href="/docs/getting-started">Quickstart</a>. Deployment (
-          <code>glovebox-*</code>) has its own guide and is only summarised
-          here.
+          <a href="/docs/getting-started">Quickstart</a>. Deployment is covered
+          by the <a href="/foundry/docs/deploy">Foundry deploy guide</a>.
         </p>
       </div>
 
@@ -108,6 +107,7 @@ export default function PackagesPage() {
               media.
             </td>
           </tr>
+          <tr><td>Browsers &amp; coding sandboxes</td><td><code>glove-execution</code></td><td>The agent needs a live browser, commands, persistent files or a managed server through resource adapters.</td></tr>
           <tr>
             <td>Code execution</td>
             <td>
@@ -130,6 +130,16 @@ export default function PackagesPage() {
             </td>
           </tr>
           <tr>
+            <td>Decisions</td>
+            <td>
+              <code>glove-classifier</code>
+            </td>
+            <td>
+              Code or the agent needs fast, calibrated, typed judgements —
+              routing, triage, scoring, guardrails — rather than generated text.
+            </td>
+          </tr>
+          <tr>
             <td>Coordination</td>
             <td>
               <code>glove-mesh</code>, <code>glove-continuum-signal</code>
@@ -143,13 +153,6 @@ export default function PackagesPage() {
             </td>
             <td>You want tools you did not write.</td>
           </tr>
-          <tr>
-            <td>Deployment</td>
-            <td>
-              <code>glovebox-core</code>, <code>-kit</code>, <code>-client</code>
-            </td>
-            <td>Ship the agent as an isolated, addressable service.</td>
-          </tr>
         </tbody>
       </table>
 
@@ -158,17 +161,19 @@ export default function PackagesPage() {
 
       <Pkg name="glove-foundry" tag="agent application framework">
         <p>
-          The Effect-native, file-routed framework for complete Glove agent systems:
-          typed definitions, mutable instances, lazy composition, dynamically installed
-          applications, inbound and outbound transmissions, runtime playbooks,
-          schedules, conversations, shared workspaces, core orchestration tools, and a
-          correlated inspection workbench.
+          The application framework that runs Glove agents as a service. Agents
+          are files (<code>agents/support/agent.ts</code>); Foundry adds persisted
+          instances and conversations, a run queue, a typed client, REST and
+          OpenAI-compatible endpoints, schedules, sleep and spawn, inbound
+          integrations with playbooks, per-instance installed tools/apps/MCP,
+          approvals, steering, and an inspector with WebChat at{" "}
+          <code>localhost:4141</code>.
         </p>
         <CodeBlock filename="terminal" language="bash" code={`npx glove-foundry init my-agent-system
 cd my-agent-system
 pnpm install
 pnpm dev`} />
-        <p>→ <a href="/foundry">Foundry</a> · <a href="/foundry/docs">Framework handbook</a></p>
+        <p>→ <a href="/foundry">Foundry</a> · <a href="/foundry/docs/tutorial">Tutorial</a> · <a href="/foundry/docs">Handbook</a> · <a href="/foundry/docs/reference">API reference</a></p>
       </Pkg>
 
       <h2 id="runtime">Runtime</h2>
@@ -187,13 +192,13 @@ pnpm dev`} />
         <CodeBlock
           filename="agent.ts"
           language="typescript"
-          code={`import { Glove, MemoryStore, Displaymanager, createAdapter } from "glove-core";
+          code={`import { Glove, MemoryStore, DisplayManager, createAdapter } from "glove-core";
 import { z } from "zod";
 
 export const agent = new Glove({
   store: new MemoryStore("session-1"),
   model: createAdapter({ provider: "anthropic", model: "claude-sonnet-4-20250514" }),
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: { compaction_instructions: "Summarize the conversation so far." },
 })
@@ -280,7 +285,9 @@ export const POST = createChatHandler({
           The classic pipeline — VAD → STT → agent → TTS — with barge-in,
           push-to-talk, narration control and speech-gated noise robustness (mic
           audio only reaches the STT provider once the VAD confirms speech).
-          ElevenLabs adapters ship in the box; the contracts are open.
+          ElevenLabs adapters ship in the box, including Scribe v3 Live
+          speech-to-text with turn prediction and live diarization, and batch
+          Scribe v3 transcription of recordings; the contracts are open.
         </p>
         <CodeBlock
           filename="terminal"
@@ -370,6 +377,38 @@ rt.inject("The order shipped.", { respond: true });`}
         <p>
           → <a href="/docs/realtime-voice">Realtime voice &amp; avatars</a>
         </p>
+      </Pkg>
+
+      <Pkg name="glove-realtime" tag="realtime multimodal">
+        <p>
+          Run a built Glove agent on a realtime multimodal model (OpenAI
+          Realtime, Gemini Live, GPT-Live, ElevenLabs Realtime). The adapter owns what lives on the
+          provider&apos;s side: tool registration, context injection,
+          compaction, and audio, text, image and video input.{" "}
+          <code>RealtimeSession</code> runs the agent&apos;s tools through the
+          Executor, enforces permissions, writes the call to the store, injects
+          runtime context and the inbox, and reconnects or resumes when the
+          provider drops.
+        </p>
+        <CodeBlock
+          filename="terminal"
+          language="bash"
+          code={`pnpm add glove-realtime`}
+        />
+        <CodeBlock
+          filename="realtime.ts"
+          language="typescript"
+          code={`import { RealtimeSession, realtimeModel } from "glove-realtime";
+
+// agent built with model: realtimeModel({ provider: "gemini", voice: "Puck" })
+const session = new RealtimeSession({ agent, compaction: { contextLimit: 24_000 } });
+session.on("audio", (pcm, format) => speaker.play(pcm, format.sampleRate));
+await session.start();
+
+session.sendAudio(micPcm);
+session.sendVideoFrame(jpegFrame);
+session.inject({ kind: "user", text: "The order shipped." });`}
+        />
       </Pkg>
 
       <Pkg name="glove-voice-avatar" tag="a face over the voice">
@@ -514,6 +553,25 @@ const { runner } = useFormRunner(agent, new InMemoryFormAdapter({ schema }), {
         <p>
           → <a href="/docs/memory">Memory reference</a> ·{" "}
           <a href="/docs/memory/why">Why Memory</a>
+        </p>
+      </Pkg>
+
+      <Pkg name="glove-facts" tag="shared evidence">
+        <p>
+          Scoped, revisioned evidence shared by goals, forms, text and voice
+          agents. Capture information when it arrives with{" "}
+          <code>useFacts</code> (it registers <code>record_fact</code>); prepare
+          workflow requirements from that evidence later with a dedicated
+          preparation agent. Capturing a fact never completes a workflow by itself.
+        </p>
+        <CodeBlock
+          filename="terminal"
+          language="bash"
+          code={`pnpm add glove-facts glove-memory`}
+        />
+        <p>
+          → <a href="/docs/facts">Shared facts</a> · <a href="/docs/goals">Dynamic goals</a> ·{" "}
+          <a href="/foundry/docs/guidance">In Foundry</a>
         </p>
       </Pkg>
 
@@ -792,6 +850,78 @@ const deliverables = await env.export("/out/**"); // → [{ path, bytes }]`}
                 deterministically. Reanimated scenes work unchanged
               </td>
             </tr>
+            <tr>
+              <td>
+                <code>glove-env-ocr</code>
+              </td>
+              <td>
+                <code>env:ocr</code>
+              </td>
+              <td>
+                Scanned PDFs and photos of documents to text — bundled Tesseract
+                WASM and English data, no network
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <code>glove-env-email</code>
+              </td>
+              <td>
+                <code>env:email</code>
+              </td>
+              <td>
+                Open .eml and Outlook .msg files — headers, body and attachments
+                written into the tree
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <code>glove-env-fetch</code>
+              </td>
+              <td>
+                <code>env:fetch</code>
+              </td>
+              <td>
+                HTTP requests, downloads and uploads under host-owned network
+                policy; non-public addresses blocked by default
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <code>glove-env-secret</code>
+              </td>
+              <td>
+                <code>env:secret</code>
+              </td>
+              <td>
+                Host-backed keystore: scripts see key names and references, not
+                values, unless the host opts in
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <code>glove-env-unlock</code>
+              </td>
+              <td>
+                <code>env:unlock</code>
+              </td>
+              <td>
+                Password-protected PDF, Office and ZIP files unlocked for the
+                other adapters
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <code>glove-env-base</code>
+              </td>
+              <td>
+                <code>env:base</code>
+              </td>
+              <td>
+                Mount a knowledge base (pages, blocks, collections) as markdown
+                and records — bring a provider
+              </td>
+            </tr>
           </tbody>
         </table>
         <CodeBlock
@@ -815,6 +945,15 @@ const env = await createWorkingEnvironment({ stdlib: [documents(), images()] });
         set of functions mounts on any of them unchanged. Pick the language your
         models are most fluent in.
       </p>
+
+      <Pkg name="glove-execution" tag="browsers and coding sandboxes">
+        <p>Mount browser workflows and persistent sandbox operations on an existing agent. The default scripting surface uses <code>glove-js</code>; direct tools are optional. Station 3 is the first backend, isolated in its own package entrypoint. Mounting never supplies or replaces the agent model.</p>
+        <CodeBlock language="typescript" code={`import { mountBrowser, mountSandbox } from "glove-execution";
+const browser = mountBrowser(agent, { adapter: browserAdapter });
+const sandbox = mountSandbox(agent, { adapter: sandboxAdapter });`} />
+        <p>Foundry can host providers on its existing managed Station with an optional application-level <code>stationDaemon</code> adapter. Core stays portable; applications choose resource grants and persistence.</p>
+        <p>→ <a href="/docs/execution">Package guide and family diagram</a> · <a href="/foundry/docs/browser-and-sandbox">Runnable Operator walkthrough</a></p>
+      </Pkg>
 
       <Pkg name="glove-js" tag="one execute_js tool">
         <p>
@@ -1017,6 +1156,52 @@ await mountVideo(glove, {
       </Pkg>
 
       {/* ============================================================ */}
+      <h2 id="decisions">Decisions</h2>
+
+      <Pkg name="glove-classifier" tag="structured-decision models">
+        <p>
+          Classifier models don&apos;t write text: they take a state and typed
+          questions — <code>noul</code> (yes/no), <code>choice</code>,{" "}
+          <code>score</code> — and return typed answers with probabilities and
+          confidence. Ships TypeSafe&apos;s Jev, an LLM-backed classifier over
+          any <code>ModelAdapter</code>, a confidence-gated cascade between the
+          two, agent tools, and integrations for the REPLs, working
+          environments, browsers and Foundry transmissions, so agents can
+          triage data without reading it.
+        </p>
+        <CodeBlock
+          filename="terminal"
+          language="bash"
+          code={`pnpm add glove-classifier`}
+        />
+        <CodeBlock
+          filename="classify.ts"
+          language="typescript"
+          code={`import { jev, choice, noul, gate, mountClassifier, classifierFns } from "glove-classifier";
+
+const model = jev();                          // TYPESAFE_API_KEY, jev-latest
+
+const { answers } = await model.classify({
+  state: ticket,
+  questions: {
+    team: choice("Which team should handle this?", ["billing", "technical", "sales"]),
+    urgent: noul("Does this convey urgency?"),
+  },
+});
+if (gate(answers.team) === "act") route(answers.team.choice);
+
+// The full toolset: classify, batch, sources the agent never reads, presets, catalog
+mountClassifier(glove, { classifier: model, sources: { inbox: { description: "Unread mail", load } } });
+
+// In code: classifier.many({ items, questions, where }) in the REPLs, env:classifier in scripts
+session.registerAll(classifierFns(model));`}
+        />
+        <p>
+          → <a href="/docs/classifier">Classifier models guide</a>
+        </p>
+      </Pkg>
+
+      {/* ============================================================ */}
       <h2 id="coordination">Coordination</h2>
 
       <Pkg name="glove-mesh" tag="agents talking">
@@ -1130,31 +1315,6 @@ await mountMcp(runnable, {
           → <a href="/docs/mcp">MCP guide</a>
         </p>
       </Pkg>
-
-      {/* ============================================================ */}
-      <h2 id="deployment">Deployment</h2>
-
-      <p>
-        <strong>Deprecated:</strong> Glovebox is retained for existing
-        deployments. Use <a href="/foundry/docs">Glove Foundry</a> for new
-        agent runtimes, working environments, and deployment composition.
-      </p>
-
-      <p>
-        <code>glovebox-core</code> (authoring kit + <code>glovebox build</code>{" "}
-        CLI), <code>glovebox-kit</code> (the in-container runtime) and{" "}
-        <code>glovebox-client</code> (the client SDK) package an agent as an
-        isolated, network-addressable service: one authenticated WebSocket
-        endpoint per session, files crossing the wire as <code>FileRef</code>{" "}
-        rather than raw bytes, and a storage policy DSL that routes payloads by
-        size.
-      </p>
-
-      <p>
-        It is a bigger surface than the rest of this page and has a guide of its
-        own → <a href="/docs/glovebox">Glovebox</a>, with a worked example in
-        the <a href="/docs/showcase/glovebox">showcase</a>.
-      </p>
 
       {/* ============================================================ */}
       <h2 id="deprecated">Deprecated</h2>

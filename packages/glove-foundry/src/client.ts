@@ -1,3 +1,8 @@
+import type { AgentEvent } from "glove-core";
+import type { FoundryEventTarget, FoundryEventPolicy, FoundryMessageOptions } from "./event-delivery.js";
+import type { AgentMessageReceipt } from "./durable-subagents.js";
+import type { FoundryRuntime } from "./runtime.js";
+import type { FoundryScheduleOccurrence, FoundryScheduleOccurrenceFilter } from "./schedule-occurrences.js";
 import type {
   AnyFoundryAgent,
   FoundryRouteMap,
@@ -46,6 +51,7 @@ import type {
   FoundryApprovalDecision,
   FoundryApprovalStatus,
 } from "./approval.js";
+import type { FoundryMeshMessage, FoundryMeshThread, FoundryMeshThreadStatus } from "./mesh.js";
 
 export interface FoundryClientOptions {
   baseUrl?: string;
@@ -193,8 +199,11 @@ export class FoundryClient<TRoutes extends FoundryRouteMap> {
       : fetcher;
   }
 
+  /** Resolves with `ok: false` when a subsystem is down (the server answers 503). */
   async health(): Promise<FoundryHealth> {
-    return readResponse(await this.fetcher(`${this.baseUrl}/health`));
+    const response = await this.fetcher(`${this.baseUrl}/health`);
+    if (response.status === 503) return (await response.json()) as FoundryHealth;
+    return readResponse(response);
   }
 
   agent<TRoute extends Extract<keyof TRoutes, string>>(route: TRoute): {
@@ -226,6 +235,31 @@ export class FoundryClient<TRoutes extends FoundryRouteMap> {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ definitionId, ...options }),
     }));
+  }
+
+  async emitEvent(target: FoundryEventTarget, event: AgentEvent, policy: FoundryEventPolicy = {}): Promise<AgentMessageReceipt> {
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/events`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ target, event, policy }),
+    }));
+  }
+
+  async subagents(parentAgentId: string): Promise<ReadonlyArray<AgentInstance>> {
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/agent-instances/${encodeURIComponent(parentAgentId)}/subagents`));
+  }
+
+  subagent(parentAgentId: string, name: string) {
+    const base = `${this.baseUrl}/api/agent-instances/${encodeURIComponent(parentAgentId)}/subagents/${encodeURIComponent(name)}`;
+    const post = async <T>(suffix: string, body: unknown = {}): Promise<T> => readResponse(await this.fetcher(`${base}${suffix}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    }));
+    return {
+      ensure: () => post<AgentInstance>(""),
+      send: (message: string, delivery: FoundryMessageOptions = {}) => post<AgentMessageReceipt>("/messages", { message, delivery }),
+      data: async (): Promise<Awaited<ReturnType<FoundryRuntime["subagentData"]>>> => readResponse(await this.fetcher(`${base}/data`)),
+      archive: () => post<AgentInstance>("/archive"),
+      resume: () => post<AgentInstance>("/resume"),
+      purge: () => post<{ purged: true }>("/purge"),
+    };
   }
 
   async agentInstances(definitionId?: string): Promise<ReadonlyArray<AgentInstance>> {
@@ -371,6 +405,21 @@ export class FoundryClient<TRoutes extends FoundryRouteMap> {
     );
   }
 
+  /** Occurrences of schedules and sleeps: when each was meant for, the run that took it and how it ended. */
+  async scheduleOccurrences(
+    filter: FoundryScheduleOccurrenceFilter = {},
+  ): Promise<ReadonlyArray<FoundryScheduleOccurrence>> {
+    const query = new URLSearchParams();
+    if (filter.activationId) query.set("activation", filter.activationId);
+    if (filter.workspaceId) query.set("workspace", filter.workspaceId);
+    if (filter.agentId) query.set("agent", filter.agentId);
+    for (const status of typeof filter.status === "string" ? [filter.status] : filter.status ?? []) query.append("status", status);
+    const suffix = query.size ? `?${query}` : "";
+    return readResponse(
+      await this.fetcher(`${this.baseUrl}/api/schedule-occurrences${suffix}`),
+    );
+  }
+
   async putPlaybookSubscription(
     subscription: PlaybookSubscription,
   ): Promise<PlaybookSubscription> {
@@ -501,6 +550,11 @@ export class FoundryClient<TRoutes extends FoundryRouteMap> {
     return readResponse(await this.fetcher(`${this.baseUrl}/api/approvals${suffix}`));
   }
 
+  /** One approval, by id: what a link to it opens. */
+  async approval(approvalId: string): Promise<FoundryApproval> {
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/approvals/${encodeURIComponent(approvalId)}`));
+  }
+
   async resolveApproval(
     approvalId: string,
     decision: FoundryApprovalDecision,
@@ -512,6 +566,54 @@ export class FoundryClient<TRoutes extends FoundryRouteMap> {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ decision }),
       },
+    ));
+  }
+
+  /** Mesh threads, newest first: by who started them, the conversation that did, the recipient or status. */
+  async threads(filter: {
+    readonly agentId?: string;
+    readonly conversationId?: string;
+    readonly to?: string;
+    readonly status?: FoundryMeshThreadStatus;
+  } = {}): Promise<ReadonlyArray<FoundryMeshThread>> {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filter)) if (typeof value === "string") query.set(key, value);
+    const suffix = query.size ? `?${query}` : "";
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/threads${suffix}`));
+  }
+
+  async thread(threadId: string): Promise<FoundryMeshThread> {
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/threads/${encodeURIComponent(threadId)}`));
+  }
+
+  /** A person's message in a thread, from your record: `runtime.meshHumanMessage`. */
+  async meshHumanMessage(threadId: string, input: {
+    readonly authorId: string;
+    readonly name?: string;
+    readonly text: string;
+    readonly id?: string;
+  }): Promise<FoundryMeshMessage> {
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/threads/${encodeURIComponent(threadId)}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    }));
+  }
+
+  /** A person takes a thread over: `runtime.meshTakeOver`. */
+  async meshTakeOver(threadId: string, options: { readonly by: string; readonly agentId?: string }): Promise<FoundryMeshThread> {
+    return readResponse(await this.fetcher(`${this.baseUrl}/api/threads/${encodeURIComponent(threadId)}/take-over`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(options),
+    }));
+  }
+
+  /** Deliver or discard a message the application's gate held: `runtime.releaseMeshMessage`. */
+  async releaseMeshMessage(threadId: string, messageId: string, decision: "deliver" | "discard"): Promise<FoundryMeshThread> {
+    return readResponse(await this.fetcher(
+      `${this.baseUrl}/api/threads/${encodeURIComponent(threadId)}/held/${encodeURIComponent(messageId)}`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ decision }) },
     ));
   }
 

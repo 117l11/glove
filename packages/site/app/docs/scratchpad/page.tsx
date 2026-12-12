@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/scratchpad");
 
 const tableWrapStyle: React.CSSProperties = {
   overflowX: "auto",
@@ -584,9 +587,19 @@ await db.execute(sql, { params?, limit?, allowWrites?, signal? });
 //   → { rows, truncated, touched, staged?, committed?, message? }
 await db.explain(sql, { params? });     // → { statementKind, readOnly, relations, staged? }
 db.preview();                           // staged writes in the open transaction
-mountDatabase(glove, { db, prime?, explain?, allowWrites? });`}
+mountDatabase(glove, { db, prime?, explain?, allowWrites?, include?, filter? });`}
         language="ts"
       />
+
+      <p>
+        <code>include(tool, ctx)</code> and <code>filter(tools, ctx)</code> run
+        before every model request and choose whether that request is offered{" "}
+        <code>execute_sql</code> and <code>explain_sql</code>; with neither, the
+        folded tools are always offered. They select tools, not tables: every
+        registered resource stays queryable whenever <code>execute_sql</code> is
+        offered. See{" "}
+        <a href="/docs/per-request">Per-request tools</a>.
+      </p>
 
       {/* ================================================================== */}
       {/* LIMITS                                                             */}
@@ -619,6 +632,14 @@ mountDatabase(glove, { db, prime?, explain?, allowWrites? });`}
       <p>
         The query engine lives in <code>glove-sql</code> — a standalone,
         zero-dependency Postgres-subset engine you can use on its own.
+      </p>
+      <p>
+        For judgements over the rows a program pulls, such as whether a ticket
+        is urgent or which team should take it, register{" "}
+        <code>classifierFns()</code> from{" "}
+        <a href="/docs/classifier">glove-classifier</a> in the catalog. A
+        classifier answers inside the program, and only the answers reach the
+        planner. <code>defineModelFn</code> still covers free-text delegates.
       </p>
     </div>
   );

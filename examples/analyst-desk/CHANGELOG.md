@@ -1,5 +1,27 @@
 # glove-analyst-desk
 
+## 1.0.4
+
+### Patch Changes
+
+- Updated dependencies [[`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810)]:
+  - glove-working-environment@0.8.0
+  - glove-env-documents@3.0.0
+  - glove-env-images@3.0.0
+  - glove-env-slides@3.0.0
+  - glove-env-spreadsheets@3.0.0
+
+## 1.0.3
+
+### Patch Changes
+
+- Updated dependencies [[`653c3f5`](https://github.com/porkytheblack/glove/commit/653c3f54c231675da30afe62725d53e2855261a9), [`331ce80`](https://github.com/porkytheblack/glove/commit/331ce80da3eb0a4b313311d6628a87299b209cc4)]:
+  - glove-working-environment@0.7.0
+  - glove-env-documents@2.0.0
+  - glove-env-images@2.0.0
+  - glove-env-slides@2.0.0
+  - glove-env-spreadsheets@2.0.0
+
 ## 1.0.2
 
 ### Patch Changes

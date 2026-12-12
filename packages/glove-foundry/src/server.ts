@@ -19,6 +19,8 @@ import {
 } from "./domain.js";
 import type { EventFilter, FoundryEvent } from "./observability.js";
 import type { FoundryRun, FoundryRuntime } from "./runtime.js";
+import type { FoundryScheduleOccurrenceStatus } from "./schedule-occurrences.js";
+import type { FoundryMeshThreadStatus } from "./mesh.js";
 import type {
   AgentInstallation,
   AgentInstallationKind,
@@ -173,11 +175,15 @@ function installationFrom(value: unknown): {
   if (typeof body.id !== "string" || !body.id) {
     throw new RequestError(400, "id is required.");
   }
+  if (body.accountId !== undefined && (typeof body.accountId !== "string" || !body.accountId)) {
+    throw new RequestError(400, "accountId must be a non-empty string.");
+  }
   return {
     agentId: body.agentId,
     installation: {
       kind: body.kind as AgentInstallationKind,
       id: body.id,
+      ...(body.accountId !== undefined ? { accountId: body.accountId as string } : {}),
       ...(body.config !== undefined ? { config: body.config } : {}),
     },
   };
@@ -309,7 +315,7 @@ function openAiCurrentInput(
 
 function openAiOutput(value: unknown): string {
   if (typeof value === "string") return value;
-  if (value === undefined) return "";
+  if (value === undefined || value === null) return "";
   return JSON.stringify(value);
 }
 
@@ -619,13 +625,16 @@ export class FoundryServer {
         response.end(renderDashboard(this.options.branding));
         return;
       }
+      // Load balancers and orchestrators read the status code, so a failed
+      // subsystem answers 503 with the same body.
       if (method === "GET" && url.pathname === "/health") {
-        json(response, 200, await this.runtime.health());
+        const health = await this.runtime.health();
+        json(response, health.ok ? 200 : 503, health);
         return;
       }
       if (method === "GET" && url.pathname === "/health/detailed") {
         const health = await this.runtime.health();
-        json(response, 200, {
+        json(response, health.ok ? 200 : 503, {
           ...health,
           connections: this.runtime.listApplicationConnections(),
           runs: await this.runtime.listRuns(),
@@ -730,6 +739,12 @@ export class FoundryServer {
         return;
       }
       const v1Approval = url.pathname.match(/^\/v1\/approvals\/([^/]+)$/);
+      if (v1Approval && method === "GET") {
+        const approval = await this.runtime.getApproval(decodeURIComponent(v1Approval[1]!));
+        if (!approval) throw new RequestError(404, "Foundry approval was not found.");
+        json(response, 200, approval);
+        return;
+      }
       if (v1Approval && method === "POST") {
         json(response, 200, await this.runtime.resolveApproval(
           decodeURIComponent(v1Approval[1]!),
@@ -768,11 +783,35 @@ export class FoundryServer {
         json(response, 201, await this.runtime.createAgent(body.definitionId, {
           ...(typeof body.id === "string" ? { id: body.id } : {}),
           ...(typeof body.workspaceId === "string" ? { workspaceId: body.workspaceId } : {}),
+          ...(typeof body.name === "string" ? { name: body.name } : {}),
+          ...(typeof body.description === "string" ? { description: body.description } : {}),
           ...(body.context && typeof body.context === "object" ? { context: body.context as Record<string, unknown> } : {}),
           ...(Array.isArray(body.installations) ? { installations: body.installations as CreateAgentInstanceOptions["installations"] } : {}),
           ...(Array.isArray(body.playbooks) ? { playbooks: body.playbooks as CreateAgentInstanceOptions["playbooks"] } : {}),
         }));
         return;
+      }
+      if (url.pathname === "/api/events" && method === "POST") {
+        const body = await readJson(request) as { target: import("./event-delivery.js").FoundryEventTarget; event: import("glove-core").AgentEvent; policy?: import("./event-delivery.js").FoundryEventPolicy };
+        if (!body.target || typeof body.target.agentId !== "string" || typeof body.target.conversationId !== "string") throw new RequestError(400, "target.agentId and target.conversationId are required.");
+        json(response, 202, await this.runtime.emitEvent(body.target, body.event, body.policy)); return;
+      }
+      const workerRoute = url.pathname.match(/^\/api\/agent-instances\/([^/]+)\/subagents(?:\/([^/]+))?(?:\/(messages|data|archive|resume|purge))?$/);
+      if (workerRoute) {
+        const parent = decodeURIComponent(workerRoute[1]!);
+        const name = workerRoute[2] ? decodeURIComponent(workerRoute[2]) : undefined;
+        const action = workerRoute[3];
+        if (!name && method === "GET") { json(response, 200, await this.runtime.listSubagents(parent)); return; }
+        if (name && !action && method === "POST") { json(response, 200, await this.runtime.subagent(parent, name)); return; }
+        if (name && action === "data" && method === "GET") { json(response, 200, await this.runtime.subagentData(parent, name)); return; }
+        if (name && action === "messages" && method === "POST") {
+          const body = await readJson(request) as Record<string, unknown>;
+          if (typeof body.message !== "string") throw new RequestError(400, "message is required.");
+          json(response, 202, await this.runtime.messageSubagent(parent, name, body.message, body.delivery as import("./event-delivery.js").FoundryMessageOptions)); return;
+        }
+        if (name && action === "archive" && method === "POST") { json(response, 200, await this.runtime.archiveSubagent(parent, name)); return; }
+        if (name && action === "resume" && method === "POST") { json(response, 200, await this.runtime.resumeSubagent(parent, name)); return; }
+        if (name && action === "purge" && method === "POST") { await this.runtime.purgeSubagent(parent, name); json(response, 200, { purged: true }); return; }
       }
       const instanceConfiguration = url.pathname.match(/^\/api\/agent-instances\/([^/]+)$/);
       if (instanceConfiguration && method === "PATCH") {
@@ -780,6 +819,8 @@ export class FoundryServer {
         json(response, 200, await this.runtime.configureAgent(
           decodeURIComponent(instanceConfiguration[1]!),
           {
+            ...(typeof body.name === "string" ? { name: body.name } : {}),
+            ...(typeof body.description === "string" ? { description: body.description } : {}),
             ...(body.context && typeof body.context === "object" ? { context: body.context as Record<string, unknown> } : {}),
             ...(Array.isArray(body.installations) ? { installations: body.installations as NonNullable<CreateAgentInstanceOptions["installations"]> } : {}),
             ...(Array.isArray(body.playbooks) ? { playbooks: body.playbooks as NonNullable<CreateAgentInstanceOptions["playbooks"]> } : {}),
@@ -804,6 +845,20 @@ export class FoundryServer {
           await this.runtime.listPlaybookSubscriptions(
             url.searchParams.get("workspace") ?? undefined,
           ),
+        );
+        return;
+      }
+      if (url.pathname === "/api/schedule-occurrences" && method === "GET") {
+        const status = url.searchParams.getAll("status").filter(Boolean);
+        json(
+          response,
+          200,
+          await this.runtime.listScheduleOccurrences({
+            ...(url.searchParams.get("activation") ? { activationId: url.searchParams.get("activation")! } : {}),
+            ...(url.searchParams.get("workspace") ? { workspaceId: url.searchParams.get("workspace")! } : {}),
+            ...(url.searchParams.get("agent") ? { agentId: url.searchParams.get("agent")! } : {}),
+            ...(status.length ? { status: status as FoundryScheduleOccurrenceStatus[] } : {}),
+          }),
         );
         return;
       }
@@ -1130,12 +1185,77 @@ export class FoundryServer {
         return;
       }
       const approvalMatch = url.pathname.match(/^\/api\/approvals\/([^/]+)$/);
+      if (approvalMatch && method === "GET") {
+        const approval = await this.runtime.getApproval(decodeURIComponent(approvalMatch[1]!));
+        if (!approval) throw new RequestError(404, "Foundry approval was not found.");
+        json(response, 200, approval);
+        return;
+      }
       if (approvalMatch && method === "POST") {
         json(response, 200, await this.runtime.resolveApproval(
           decodeURIComponent(approvalMatch[1]!),
           approvalDecisionFrom(await readJson(request)),
         ));
         return;
+      }
+      // Mesh threads: list and read them, and what the application does in them
+      // from outside a run (a person's message, a take-over, a held message).
+      if (url.pathname === "/api/threads" && method === "GET") {
+        const status = url.searchParams.get("status");
+        json(response, 200, await this.runtime.listThreads({
+          ...(url.searchParams.get("agentId") ? { agentId: url.searchParams.get("agentId")! } : {}),
+          ...(url.searchParams.get("conversationId") ? { conversationId: url.searchParams.get("conversationId")! } : {}),
+          ...(url.searchParams.get("to") ? { to: url.searchParams.get("to")! } : {}),
+          ...(status ? { status: status as FoundryMeshThreadStatus } : {}),
+        }));
+        return;
+      }
+      const threadMatch = url.pathname.match(/^\/api\/threads\/([^/]+)(?:\/(messages|take-over|held\/([^/]+)))?$/);
+      if (threadMatch) {
+        const threadId = decodeURIComponent(threadMatch[1]!);
+        const thread = await this.runtime.getThread(threadId);
+        if (!thread) throw new RequestError(404, "Foundry mesh thread was not found.");
+        const action = threadMatch[2];
+        if (!action && method === "GET") {
+          json(response, 200, thread);
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJson(request) as Record<string, unknown>;
+          if (action === "messages") {
+            if (typeof body.authorId !== "string" || !body.authorId.trim() || typeof body.text !== "string" || !body.text.trim()) {
+              throw new RequestError(400, "authorId and text are required.");
+            }
+            json(response, 201, await this.runtime.meshHumanMessage(threadId, {
+              authorId: body.authorId,
+              text: body.text,
+              ...(typeof body.name === "string" ? { name: body.name } : {}),
+              ...(typeof body.id === "string" ? { id: body.id } : {}),
+            }));
+            return;
+          }
+          if (action === "take-over") {
+            if (typeof body.by !== "string" || !body.by.trim()) throw new RequestError(400, "by is required.");
+            if (body.agentId !== undefined && typeof body.agentId !== "string") throw new RequestError(400, "agentId must be a string.");
+            if (typeof body.agentId === "string" && body.agentId !== thread.from.agentId && body.agentId !== thread.to.agentId) {
+              throw new RequestError(400, "agentId is not in this thread.");
+            }
+            json(response, 200, await this.runtime.meshTakeOver(threadId, {
+              by: body.by,
+              ...(typeof body.agentId === "string" ? { agentId: body.agentId } : {}),
+            }));
+            return;
+          }
+          if (action?.startsWith("held/")) {
+            const messageId = decodeURIComponent(threadMatch[3]!);
+            if (body.decision !== "deliver" && body.decision !== "discard") throw new RequestError(400, "decision must be \"deliver\" or \"discard\".");
+            const held = thread.held?.find((item) => item.message.id === messageId);
+            if (!held) throw new RequestError(404, "The thread holds no such message.");
+            if (held.decision === "draft") throw new RequestError(409, `This message is a draft: decide approval "${held.approvalId}" instead.`);
+            json(response, 200, await this.runtime.releaseMeshMessage(threadId, messageId, body.decision));
+            return;
+          }
+        }
       }
       const transmissionFire = url.pathname.match(/^\/api\/transmissions\/([^/]+)\/fire$/);
       if (transmissionFire && method === "POST") {
@@ -1202,7 +1322,9 @@ export class FoundryServer {
         json(
           response,
           200,
+          // `after` lets a live view fetch only what it hasn't seen.
           this.runtime.observability.list({
+            ...eventFilter(url),
             runId: decodeURIComponent(eventsMatch[1]!),
             limit: 5_000,
           }),

@@ -1,16 +1,17 @@
 <p align="center">
-  <img src="packages/site/public/og.png" alt="Glove" width="600" />
+  <img src="packages/site/public/og.jpg" alt="Glove" width="600" />
 </p>
 
 <h3 align="center">Build agents that do cool things.</h3>
 
 <p align="center">
-  An open-source TypeScript framework for AI-powered apps.<br/>
-  You define tools — things your app can do. An AI agent decides when to use them.
+  Open-source TypeScript primitives for building agent harnesses:<br/>
+  coding agents, personal assistants, support desks, voice agents and more.
 </p>
 
 <p align="center">
-  <a href="https://glove.dterminal.net/docs/getting-started">Docs</a> &middot;
+  <a href="https://glove.dterminal.net/docs">Docs</a> &middot;
+  <a href="https://glove.dterminal.net/docs/primitives">Primitives map</a> &middot;
   <a href="https://glove.dterminal.net/foundry">Foundry</a> &middot;
   <a href="https://glove.dterminal.net">Website</a> &middot;
   <a href="#examples">Examples</a>
@@ -19,6 +20,16 @@
 ---
 
 ## What is Glove?
+
+An agent is a model inside a harness. Every harness answers the same questions: how it acts (**loop**), what it can do (**tools**), what it sees (**context**), what it remembers (**state**), where it works (**workspace**), how people reach it (**surface**) and who it works with (**team**). Glove has a primitive for each, so you assemble a harness instead of rebuilding one.
+
+| Layer | Product | Adds |
+| --- | --- | --- |
+| Harness | Glove (`glove-core` + capability packages) | Loop, tools, context, state, workspace, surface, team |
+| System | [Glove Foundry](https://glove.dterminal.net/foundry/docs) | Instances per user, conversations, schedules and sleep, inbound channels, approvals, APIs, an inspector |
+| Production | [Kuiper](https://kuiper.sh) | Deploy the Foundry folder with no Dockerfile: a disk for state, a model gateway, browsers, sandboxes, email and the agent's runs in a dashboard |
+
+Before you build something for an agent, check the [primitives map](https://glove.dterminal.net/docs/primitives): job queues, approval flows, conversation tables, summarisers, webhook dispatchers and "ask the user and wait" protocols all exist already. [First principles](https://glove.dterminal.net/docs/first-principles) explains the parts; [Build it up](https://glove.dterminal.net/docs/build/loop) adds them one step at a time; the [harness blueprints](https://glove.dterminal.net/docs/harnesses) assemble whole harnesses.
 
 Traditional apps encode user flows in UI — pages, routes, navigation hierarchies. Glove replaces that wiring with an agent. You define capabilities as **tools**. The agent orchestrates when to call them based on what users ask for.
 
@@ -54,6 +65,7 @@ Read the [Foundry handbook](https://glove.dterminal.net/foundry/docs) or run the
 | [`glove-voice`](packages/glove-voice) | Voice pipeline — STT/TTS/VAD adapters, ElevenLabs integration, speech-gated noise robustness | [![npm](https://img.shields.io/npm/v/glove-voice)](https://www.npmjs.com/package/glove-voice) |
 | [`glove-voice-native`](packages/glove-voice-native) | React Native / Expo audio backends — on-device mic capture, PCM playback, Silero VAD (onnxruntime-react-native) | [![npm](https://img.shields.io/npm/v/glove-voice-native)](https://www.npmjs.com/package/glove-voice-native) |
 | [`glove-voice-s2s`](packages/glove-voice-s2s) | Speech-to-speech — run a Glove agent on realtime S2S models (OpenAI Realtime / Gemini Live / GPT-Live): `RealtimeAgent`, config-carrying `s2sDrivenModel`, provider-specific turn-taking and continuous audio | — |
+| [`glove-realtime`](packages/glove-realtime) | Realtime multimodal agents (OpenAI Realtime / Gemini Live / GPT-Live / ElevenLabs Realtime): adapters own tool registration, context injection and compaction; `RealtimeSession` runs the agent's tools, store, permissions, context and subscribers on the live session, with reconnect and resumption | — |
 | [`glove-voice-avatar`](packages/glove-voice-avatar) | Live avatars — a face over the S2S stack: `AvatarAdapter` contract + conformance suite, Tavus echo and Anam audio-passthrough adapters, `attachAvatar` bridge | — |
 | [`glove-voice-livekit`](packages/glove-voice-livekit) | LiveKit as an adapter — `LiveKitTransport` room leg for realtime agents, plus Tavus/Anam avatars that join your LiveKit room via the avatar datastream protocol | — |
 | [`glove-mcp`](packages/glove-mcp) | Model Context Protocol integration — bridge MCP servers' tools, on-demand discovery, opt-in OAuth runner | [![npm](https://img.shields.io/npm/v/glove-mcp)](https://www.npmjs.com/package/glove-mcp) |
@@ -61,11 +73,13 @@ Read the [Foundry handbook](https://glove.dterminal.net/foundry/docs) or run the
 | [`glove-video`](packages/glove-video) | Agentic video production — OpenRouter and custom adapters, temporal prompt pipelines, actual-video review/revision/delivery gates, durable continuity libraries, generation/extension/transformation, resumable multi-shot flows, progress and cost tracking | — |
 | [`glove-memory`](packages/glove-memory) | Memory layer — entity / episodic / resources / context primitives, schema-first, BYO storage | [![npm](https://img.shields.io/npm/v/glove-memory)](https://www.npmjs.com/package/glove-memory) |
 | [`glove-facts`](packages/glove-facts) | Shared evidence, revisioned facts and model preparation for goals and forms | [![npm](https://img.shields.io/npm/v/glove-facts)](https://www.npmjs.com/package/glove-facts) |
+| [`glove-classifier`](packages/glove-classifier) | Structured-decision (classifier) models: TypeSafe's Jev or any classifier behind one adapter, with typed noul/choice/score answers, an LLM fallback, confidence-gated cascades and agent tools | [![npm](https://img.shields.io/npm/v/glove-classifier)](https://www.npmjs.com/package/glove-classifier) |
 | [`glove-mesh`](packages/glove-mesh) | Inter-agent mesh networking — direct/broadcast/ack messaging on top of the inbox primitive, BYO transport | [![npm](https://img.shields.io/npm/v/glove-mesh)](https://www.npmjs.com/package/glove-mesh) |
 | [`glove-foundry`](packages/glove-foundry) | Effect-native agent application framework — filename-owned, agent-colocated headless composition; separate runtime identities and multi-conversation state; message-aware lazy Glove assembly; application-owned transmissions and instance-owned playbooks/installations; installable tools, applications, and MCP plus definition-owned lazy memory and inboxes; native mesh; shared workspace/inbox/tasks/environment primitives; schedules, ingress connections, core orchestration tools, ESLint guardrails, and a correlated observability workbench | — |
 | [`glove-scratchpad`](packages/glove-scratchpad) | A database emulator for LLM tool use — expose an agent's capabilities as a relational database it queries with one `execute_sql` tool. Resources become tables, `WHERE` pushes arguments down, `information_schema` is discovery, transactions stage outbound effects, and every statement is parsed before any tool runs; default backend is `glove-sql` | [![npm](https://img.shields.io/npm/v/glove-scratchpad)](https://www.npmjs.com/package/glove-scratchpad) |
 | [`glove-sql`](packages/glove-sql) | Zero-dependency, pure-JS Postgres-subset SQL engine — runtime-built tables, joins/CTEs/set-ops/subqueries/window functions, serialises to bytes; the default backend for `glove-scratchpad` | [![npm](https://img.shields.io/npm/v/glove-sql)](https://www.npmjs.com/package/glove-sql) |
 | [`glove-vfs`](packages/glove-vfs) | One virtual filesystem for a whole agent — a zero-dependency `Vfs` contract plus backends (in-memory, host-directory copy-on-write, object storage), a mount table that composes them into a single tree, path-scoped access policies, an optional metadata/provenance/search layer, and a conformance suite. Working environments, `glove-memory` resource stores and the sandboxed REPLs all plug into the same tree instead of each keeping a private one, so a file the agent made is a note it can file and a script can read | [![npm](https://img.shields.io/npm/v/glove-vfs)](https://www.npmjs.com/package/glove-vfs) |
+| [`glove-execution`](packages/glove-execution) | Optional browser scripting and persistent sandbox mounts, provider-neutral adapter contracts, Station 3 backends, scoped resource ownership and native screenshot observations | — |
 | [`glove-working-environment`](packages/glove-working-environment) | A persistent, sandboxed working environment for LLM agents — a virtual filesystem where state accumulates across tool calls: write and persist scripts, run them, inspect intermediates, iterate. Scripts see only injected capabilities (`env:fs`, `env:std`, stdlib adapters) — no ambient network, host fs or process access; external capabilities require explicit host adapters. Zero-dep core | [![npm](https://img.shields.io/npm/v/glove-working-environment)](https://www.npmjs.com/package/glove-working-environment) |
 | [`glove-env-documents`](packages/glove-env-documents) | Document stdlib adapter for `glove-working-environment` — `env:documents`: compose PDFs and DOCX from one document spec, describe/merge/split/stamp, extract text (PDF text needs the optional `pdfjs-dist` peer). Extraction reports `kind`, so a scanned PDF or a .docx that is really a pasted picture says so instead of coming back empty, and `docx.extractImages` gets the pixels out for OCR. Exports `docx`'s own `Document`/`Packer`/`Paragraph` for anything the spec cannot express | [![npm](https://img.shields.io/npm/v/glove-env-documents)](https://www.npmjs.com/package/glove-env-documents) |
 | [`glove-env-spreadsheets`](packages/glove-env-spreadsheets) | Spreadsheet stdlib adapter for `glove-working-environment` — `env:spreadsheets`: describe a workbook, read sheets as plain-JSON records (formulas, rich text and dates flattened), write/append, bridge to and from CSV. Exports exceljs's own `Workbook` for styling, number formats and formulas | [![npm](https://img.shields.io/npm/v/glove-env-spreadsheets)](https://www.npmjs.com/package/glove-env-spreadsheets) |
@@ -80,9 +94,6 @@ Read the [Foundry handbook](https://glove.dterminal.net/foundry/docs) or run the
 | [`glove-env-secret`](packages/glove-env-secret) | `env:secret`: host-backed keystore with scoped keys, references, optional plaintext access and pluggable storage outside VFS snapshots | [![npm](https://img.shields.io/npm/v/glove-env-secret)](https://www.npmjs.com/package/glove-env-secret) |
 | [`glove-lisp`](packages/glove-lisp) | A Lisp REPL for LLM tool use — the same resource catalog as `glove-scratchpad`, exposed as functions in a tiny sandboxed Clojure-flavored Lisp behind one `execute_lisp` tool. Branch (decide-and-act) in one call, `def` keeps intermediates out of context, effects are exactly-once by construction (exploration) | [![npm](https://img.shields.io/npm/v/glove-lisp)](https://www.npmjs.com/package/glove-lisp) |
 | [`glove-continuum-signal`](packages/glove-continuum-signal) | Subprocess-based runtime for triggered (async) and concurrent (warm) agents — discovery, supervision, observability, IPC | [![npm](https://img.shields.io/npm/v/glove-continuum-signal)](https://www.npmjs.com/package/glove-continuum-signal) |
-| [`glovebox-core`](packages/glovebox) | **Deprecated:** legacy container authoring kit; use `glove-foundry` for new runtimes | [![npm](https://img.shields.io/npm/v/glovebox-core)](https://www.npmjs.com/package/glovebox-core) |
-| [`glovebox-kit`](packages/glovebox-kit) | **Deprecated:** legacy Glovebox container runtime | [![npm](https://img.shields.io/npm/v/glovebox-kit)](https://www.npmjs.com/package/glovebox-kit) |
-| [`glovebox-client`](packages/glovebox-client) | **Deprecated:** compatibility client for existing Glovebox deployments | [![npm](https://img.shields.io/npm/v/glovebox-client)](https://www.npmjs.com/package/glovebox-client) |
 
 ## Quick Start
 
@@ -94,7 +105,7 @@ npm install glove-core
 
 ```typescript
 import { Glove } from "glove-core/glove";
-import { Displaymanager } from "glove-core/display-manager";
+import { DisplayManager } from "glove-core/display-manager";
 import { SqliteStore } from "glove-core";
 import { createAdapter } from "glove-core/models/providers";
 import { z } from "zod";
@@ -111,7 +122,7 @@ const app = new Glove({
   store: new SqliteStore({ dbPath: "./glove.db", sessionId: "my-session" }),
   // Or use a simple in-memory store — see glove-core docs
   model,
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: {
     compaction_instructions: "Summarize the conversation so far.",
@@ -257,6 +268,7 @@ Glove supports multiple providers through a unified adapter interface:
 | `openai` | `OPENAI_API_KEY` | `gpt-4.1` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` |
 | `openrouter` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-4` |
+| `vercel` | `AI_GATEWAY_API_KEY` (or `VERCEL_OIDC_TOKEN`) | `anthropic/claude-sonnet-4` |
 | `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` |
 | `minimax` | `MINIMAX_API_KEY` | `MiniMax-M2.5` |
 | `kimi` | `MOONSHOT_API_KEY` | `kimi-k2.5` |
@@ -427,9 +439,9 @@ const voice = useGloveVoice({ runnable, voice: { stt, createTTS } });
 // voice.mode: "idle" | "listening" | "thinking" | "speaking"
 ```
 
-Two turn modes: **VAD** (hands-free with barge-in) and **Manual** (push-to-talk). Token-based auth keeps API keys server-side.
+Three turn modes: **VAD** (hands-free with barge-in), **Manual** (push-to-talk) and **STT** (the speech-to-text provider decides when the speaker is done, e.g. ElevenLabs Scribe v3 Live turn prediction). Token-based auth keeps API keys server-side.
 
-**Noise robustness** — in VAD mode, mic audio is speech-gated: it only reaches the STT provider once the VAD confirms speech (with a pre-roll buffer), so background noise is never transcribed. With Silero, short noise bursts are discarded and barge-in only fires on confirmed speech. On by default.
+**Noise robustness** — in VAD and STT modes, mic audio is speech-gated: it only reaches the STT provider once the VAD confirms speech (with a pre-roll buffer), so noise between utterances is not sent for transcription. With Silero, short noise bursts are discarded and barge-in only fires on confirmed speech. On by default.
 
 **React Native / Expo** — the pipeline is platform-neutral; only mic capture and playback are platform edges. `glove-voice-native` supplies them for iOS/Android (backed by `react-native-audio-api` and `onnxruntime-react-native`):
 
@@ -473,37 +485,6 @@ The framework's only auth seam is `McpAdapter.getAccessToken(id)` — return a b
 
 See the [glove-mcp README](packages/glove-mcp/README.md) and [`examples/mcp-cli`](examples/mcp-cli) for the full picture.
 
-## Glovebox
-
-> **Deprecated:** Glovebox is retained for existing container deployments, but Glove Foundry is now the supported path for new agent runtimes, working environments, observability, and deployment composition. Start with the [Foundry documentation](https://glove.dterminal.net/foundry/docs).
-
-Glovebox packages a Glove agent as an isolated, network-addressable service. Wrap a built runnable with `glovebox.wrap(runnable, config)`, run `glovebox build`, ship the generated `dist/` (Dockerfile + nixpacks alternative + esbuild server bundle + manifest + bearer key) to any container host. The deployed server exposes one authenticated WebSocket endpoint per session; `glovebox-client` speaks to it. Files cross the wire as `FileRef` (`inline | url | server | s3 | gcs`), never raw bytes.
-
-Five base images cover the common toolsets (`glovebox/base`, `glovebox/media`, `glovebox/docs`, `glovebox/python`, `glovebox/browser`). A storage policy DSL routes inputs and outputs by size — small payloads go inline, larger ones park on the server (or S3) and the client pulls them through the same SDK call. The kit auto-injects an `environment` skill, `workspace` skill, `/output` hook, and `/clear-workspace` hook, and prepends an environment preamble to the agent's system prompt at boot.
-
-```ts
-import { glovebox, rule, composite } from "glovebox-core"
-import { agent } from "./my-agent"
-
-export default glovebox.wrap(agent, {
-  base: "glovebox/media",
-  packages: { apt: ["ffmpeg"] },
-  storage: {
-    outputs: composite([
-      rule.inline({ below: "1MB" }),
-      rule.localServer({ ttl: "1h" }),
-    ]),
-  },
-})
-```
-
-```sh
-glovebox build ./glovebox.ts
-docker run -p 8080:8080 -e GLOVEBOX_KEY="$(cat dist/glovebox.key)" my-app
-```
-
-See the [Glovebox Guide](https://glove.dterminal.net/docs/glovebox) and the per-package READMEs for the full picture: [`glovebox-core`](packages/glovebox/README.md), [`glovebox-kit`](packages/glovebox-kit/README.md), [`glovebox-client`](packages/glovebox-client/README.md).
-
 ## Architecture
 
 Glove is built on five adapter interfaces. Swap any layer without changing application logic.
@@ -526,7 +507,11 @@ Glove is built on five adapter interfaces. Swap any layer without changing appli
 
 Start here:
 
-- [What is Glove?](https://glove.dterminal.net/docs/intro) — the idea in five minutes
+- [First principles](https://glove.dterminal.net/docs/first-principles) — the parts every harness is made of
+- [Primitives map](https://glove.dterminal.net/docs/primitives) — everything that already exists, and what it replaces
+- [Build it up](https://glove.dterminal.net/docs/build/loop) — one agent, eight steps, from a single tool to a deployed Foundry system
+- [Harness blueprints](https://glove.dterminal.net/docs/harnesses) — coding, personal, support, voice, research and multi-agent harnesses
+- [Deploy on Kuiper](https://glove.dterminal.net/foundry/docs/kuiper) — a Foundry folder in production with no Dockerfile
 - [Installation](https://glove.dterminal.net/docs/installation) — packages, providers, environment variables
 - [Quickstart](https://glove.dterminal.net/docs/getting-started) — a working agent in 15 minutes, full-stack or server-only
 - [Core Concepts](https://glove.dterminal.net/docs/concepts) — the agent loop, tools, adapters, compaction
@@ -537,13 +522,13 @@ Reference:
 - [Core API](https://glove.dterminal.net/docs/core) · [React](https://glove.dterminal.net/docs/react) · [Next.js](https://glove.dterminal.net/docs/next)
 - [Display Stack](https://glove.dterminal.net/docs/display-stack) · [Server-Side Agents](https://glove.dterminal.net/docs/server-side) · [Memory](https://glove.dterminal.net/docs/memory)
 - [Working Environment](https://glove.dterminal.net/docs/working-environment) · [Code Execution](https://glove.dterminal.net/docs/code-execution) · [Egress Control](https://glove.dterminal.net/docs/egress)
-- [Voice](https://glove.dterminal.net/docs/voice) · [Realtime Voice & Avatars](https://glove.dterminal.net/docs/realtime-voice) · [MCP](https://glove.dterminal.net/docs/mcp) · [Glovebox (deprecated)](https://glove.dterminal.net/docs/glovebox)
+- [Voice](https://glove.dterminal.net/docs/voice) · [Realtime Voice & Avatars](https://glove.dterminal.net/docs/realtime-voice) · [MCP](https://glove.dterminal.net/docs/mcp)
 
 For language models:
 
-- [llms.txt](https://glove.dterminal.net/llms.txt) — the docs index, machine-readable
+- [llms.txt](https://glove.dterminal.net/llms.txt) — the mental model, the primitives map and the docs index, machine-readable
 - [llms-full.txt](https://glove.dterminal.net/llms-full.txt) — the whole framework condensed into one file a coding model can work from
-- [Agent Skill](https://glove.dterminal.net/docs/agent-skill) — `npx skills add porkytheblack/glove -a claude-code`
+- [Agent Skills](https://glove.dterminal.net/docs/agent-skill) — `glove`, `glove-foundry` and `kuiper` skills: `npx skills add porkytheblack/glove -a claude-code`
 
 ## Examples
 
@@ -553,6 +538,8 @@ The repo includes runnable example agents for the core framework and its applica
 
 A fully typed, file-routed agent application with an Effect architecture verifier, Station topology, correlated traces, a deterministic local model, and an automatic OpenRouter path when `OPENROUTER_API_KEY` is set.
 
+[Browser and sandbox guide](https://glove.dterminal.net/docs/execution) ·
+[Design story](https://glove.dterminal.net/blog/agents-with-browsers-and-sandboxes) ·
 [Build guide](packages/glove-foundry/docs/building-with-foundry.md) ·
 [Architecture](packages/glove-foundry/docs/architecture.md) ·
 [Evaluation checklist](packages/glove-foundry/docs/evaluation-checklist.md) ·
@@ -575,6 +562,31 @@ cp .env.example .env             # add GEMINI_API_KEY
 pnpm verify                      # offline architecture/assets check
 pnpm dev                         # Foundry + web app at localhost:3002
 pnpm verify:live                 # key/model/WebSocket smoke check
+```
+
+### Layered Assistant
+
+A personal assistant built as layers of Foundry agents: a fast interactor with personal memory that takes chat or voice calls, and a coder and a researcher it delegates to. Each person's assistant is an instance in their own workspace. Workers ask the interactor when they are missing something; results come back to the conversation, or are spoken mid-call.
+
+```bash
+pnpm --filter glove-foundry-layered-assistant verify   # the whole exchange, offline
+pnpm --filter glove-foundry-layered-assistant dev      # add ANTHROPIC_API_KEY first
+```
+
+### Rebuilds: Bot Crew, Proactive Partner, Standing Agents, Personal Agent
+
+Four always-on agent products rebuilt from Foundry primitives, each with an illustrated build on the site and the Kuiper commands in its README. In each one the definition says what an agent can be and every agent is data, so adding or renaming one needs no deploy. All four connect apps the same way: a Foundry app per provider, installed with the person's account. They are independent examples, not affiliated with xAI, Anthropic, OpenAI or Meta.
+
+- **Bot Crew** (like xAI's Grok Bot): one bot definition; every bot, its name, job and group chats are data. A new bot names itself when told its job. The bots are siblings, each started by its own requests: a message, an @-mention in a group chat with no host, a sibling's handoff over the mesh, or its routine on a schedule or new mail. They work in the apps the person connects (Gmail and Linear as Foundry apps with their accounts, read in code), share a computer and a skill library, and ask before sending. [Build](https://glove.dterminal.net/foundry/docs/rebuilds/grok-bot)
+- **Proactive Partner** (like Anthropic's Claude Duet): one partner per person in one thread, working in their Gmail and Calendar, a morning brief and check-ins scheduled from their preferences, approvals before it sends, pays, signs or deletes, a guard on everything outbound, and its own computer as a durable subagent. [Build](https://glove.dterminal.net/foundry/docs/rebuilds/claude-duet)
+- **Standing Agents** (like OpenAI's dots): one dot definition; a dot you name, working from a connected mailbox, holding your ongoing responsibilities and Custom Rules (allow, ask, block) as data; read-only research with no way to act or message; an auto-review before every action; its own computer; the app, Slack and calls; specialist dots as instances with their own account. [Build](https://glove.dterminal.net/foundry/docs/rebuilds/openai-dots)
+- **Personal Agent** (like Meta's Muse): one agent per person, in the app and on WhatsApp, that does the work across the apps they connect at the access they choose; its own browser on Kuiper, where every request passes a separate Sentinel it can't talk round; sign-ins the person does in a live view; one-time cards typed in by host code, and approvals; long work it checks back on; forgetting; and a log of what it did and plans. [Build](https://glove.dterminal.net/foundry/docs/rebuilds/meta-muse)
+
+```bash
+pnpm --filter glove-foundry-bot-crew verify            # each runs offline
+pnpm --filter glove-foundry-proactive-partner verify
+pnpm --filter glove-foundry-standing-agents verify
+pnpm --filter glove-foundry-personal-agent verify
 ```
 
 ### Braind Storm
@@ -623,6 +635,15 @@ An e-commerce coffee ordering experience with product catalog, cart, checkout, a
 
 ```bash
 cd examples/coffee && pnpm dev
+```
+
+### Coffee Shop on Foundry
+
+The same shop as a Glove Foundry app: the barista is a Foundry agent, each customer a conversation, the bag lives in the shop's workspace and checkout is an approval. The browser runs `GloveVoice` with ElevenLabs Scribe v3 Live and drives the Foundry agent with it: Scribe ends the turns (`turnMode: "stt"`), tells the people at the counter apart, and transcribes recorded orders. A panel shows what Scribe sends as it sends it.
+
+```bash
+pnpm --filter glove-foundry-coffee verify   # a typed and a spoken visit, offline
+cd examples/foundry-coffee && pnpm dev      # shop on :3010, Foundry inspector on :4310
 ```
 
 ### Lola

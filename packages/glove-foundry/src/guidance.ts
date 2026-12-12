@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { IGloveRunnable, RuntimeContextProvider } from "glove-core";
+import type { IGloveRunnable, RuntimeContextOptions, RuntimeContextProvider, ToolGroup } from "glove-core";
 import { FactPreparation, FactStore, useFacts, type FactAdapter, type FactScope, type FactInput } from "glove-facts";
 import type { GoalAdapter, GoalProgram, GoalRunner, GoalScope } from "glove-memory/goals";
 import type { FormAdapter, FormRunner } from "glove-memory/forms";
@@ -8,7 +8,8 @@ import type { AgentAssemblyContext } from "./definition.js";
 
 /** Conversation isolation is the default. Instance scope deliberately shares conversations. */
 export type FoundryGuidanceScope = "conversation" | "instance";
-export interface FoundryFactsOptions {
+/** `include` / `filter` decide, before each model request, whether the fact tool is offered. */
+export interface FoundryFactsOptions extends ToolGroup {
   readonly adapter: FactAdapter;
   readonly scope?: FoundryGuidanceScope | FactScope;
   readonly maxRevisions?: number;
@@ -17,6 +18,14 @@ export interface FoundryFactsOptions {
   readonly preparationAgent?: IGloveRunnable;
   readonly source?: () => { source: FactInput["source"]; operationId: string };
 }
+/**
+ * A context provider for a Foundry definition: a bare provider (re-read before
+ * every model call) or one with a `delivery` of `"request"` or `"history"`.
+ */
+export type FoundryContextProvider =
+  | RuntimeContextProvider
+  | (RuntimeContextOptions & { readonly provider: RuntimeContextProvider });
+
 export interface FoundryGoalsOptions extends Omit<UseGoalRunnerConfig<IGloveRunnable>, "scope" | "preparation"> {
   readonly adapter: GoalAdapter;
   readonly scope?: FoundryGuidanceScope | GoalScope;
@@ -51,7 +60,7 @@ export async function mountFoundryGuidance(glove: IGloveRunnable, context: Agent
   facts?: FoundryFactsOptions;
   goals?: FoundryGoalsOptions;
   forms?: FoundryFormsOptions;
-  contextProviders: ReadonlyArray<RuntimeContextProvider>;
+  contextProviders: ReadonlyArray<FoundryContextProvider>;
 }): Promise<{ handles: FoundryGuidanceHandles; snapshot: () => Promise<void>; dispose: () => void }> {
   const { facts, goals, forms } = options;
   const subject = (scope?: FoundryGuidanceScope | { readonly subject: string }) =>
@@ -70,7 +79,7 @@ export async function mountFoundryGuidance(glove: IGloveRunnable, context: Agent
     useFacts(glove, handles.facts, facts.source ?? (() => ({
       source: { kind: "message", id: context.message.id ?? context.runId },
       operationId: context.message.id ?? context.runId,
-    })));
+    })), { include: facts.include, filter: facts.filter });
   }
   if ((goals?.preparation || forms?.preparation) && !preparer) {
     throw new Error("Guidance preparation requires facts with a dedicated preparationAgent.");
@@ -116,7 +125,13 @@ export async function mountFoundryGuidance(glove: IGloveRunnable, context: Agent
   };
   const cleanups: Array<() => void> = [];
   try {
-    for (const provider of options.contextProviders) cleanups.push(glove.addContextProvider(provider));
+    for (const entry of options.contextProviders) {
+      if (typeof entry === "function") cleanups.push(glove.addContextProvider(entry));
+      else {
+        const { provider, ...delivery } = entry;
+        cleanups.push(glove.addContextProvider(provider, delivery));
+      }
+    }
     if (facts || goals || forms) {
       await snapshot();
       cleanups.push(glove.addContextProvider(async () => { await snapshot(); return null; }));

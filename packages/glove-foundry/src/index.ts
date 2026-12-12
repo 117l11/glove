@@ -1,5 +1,23 @@
+export type {
+  FoundryEventTarget,
+  FoundryEventPolicy,
+  FoundryMessageOptions,
+  FoundryEventRecord,
+  FoundryHandledEvent,
+  FoundryEventPreparation,
+  FoundryEventPreparationContext,
+} from "./event-delivery.js";
+export {
+  eventReceiptStore,
+  eventTranscriptMessageId,
+  lateChatEffectId,
+  type EventReceiptStore,
+  type FoundryEventReceipt,
+  type FoundryEventReceiptFilter,
+  type FoundryEventReceiptStatus,
+} from "./event-receipts.js";
 export { defineFacts, defineGoals, defineForms, foundryGuidanceSubject,
-  type FoundryFactsOptions, type FoundryGoalsOptions, type FoundryFormsOptions,
+  type FoundryFactsOptions, type FoundryGoalsOptions, type FoundryFormsOptions, type FoundryContextProvider,
   type FoundryGuidanceHandles, type FoundryGuidanceScope } from "./guidance.js";
 export {
   EMPTY_AGENT_COMPOSITION,
@@ -22,6 +40,7 @@ export {
   type FoundryMountedRepl,
   type FoundryProgrammaticToolContext,
   type FoundryProgrammaticToolSelection,
+  type FoundryReplApp,
   type FoundryProgrammaticTools,
   type FoundryPythonReplDefinition,
   type FoundryReplDefinition,
@@ -66,8 +85,13 @@ export {
   type FoundryCallOptions,
   type FoundryExecutionContext,
   type FoundryMeshConfig,
+  hostedMeshOptions,
+  isMeshTransport,
   type FoundryResolver,
   type FoundryListResolver,
+  type FoundryPerRequestResolver,
+  type PerRequest,
+  type FoundryToolFilter,
   type FoundryAgentConventionModule,
   type FoundryAgentMode,
   type FoundryRouteMap,
@@ -90,10 +114,12 @@ export {
   type FoundryDataAdapter,
   type FoundryActivationRecord,
   type FoundryMessageInput,
+  type FoundryPendingInbound,
   type InboundDeliveryClaim,
   type ProvisionAgentOptions,
   type FoundryRequest,
   type FoundryResult,
+  type FoundrySuspension,
   type FoundryTask,
   type FoundryWorkingEnvironmentSnapshotOwner,
   type SharedInboxItem,
@@ -103,8 +129,36 @@ export {
 } from "./primitives.js";
 export {
   FileFoundryDataAdapter,
+  fileTopologyStore,
   type FileFoundryDataAdapterOptions,
 } from "./file-data.js";
+export {
+  DEFAULT_MESH_REFUSAL,
+  meshIdentity,
+  type FoundryApplicationMesh,
+  type FoundryMeshDecision,
+  type FoundryMeshHeldMessage,
+  type FoundryMeshHookContext,
+  type FoundryMeshMessage,
+  type FoundryMeshOptions,
+  type FoundryMeshOutgoing,
+  type FoundryMeshParty,
+  type FoundryMeshPeer,
+  type FoundryMeshRecordedMessage,
+  type FoundryMeshSend,
+  type FoundryMeshThread,
+  type FoundryMeshThreadStart,
+  type FoundryMeshThreadStatus,
+} from "./mesh.js";
+export {
+  type FoundryDelegate,
+  type FoundryDelegateOptions,
+  type FoundryDelegation,
+  type FoundryDelegationReply,
+  type FoundryTransmissionDelivery,
+  type FoundryDelegationStatus,
+  type FoundryDelegationUpdate,
+} from "./delegation.js";
 export {
   FOUNDRY_PLAYBOOK_ACTION_BRAND,
   FOUNDRY_COMPOSED_PLAYBOOK_BRAND,
@@ -138,9 +192,18 @@ export {
   isFoundrySchedule,
   type DefineFoundryScheduleOptions,
   type FoundryScheduleDefinition,
+  type FoundryScheduleMisfirePolicy,
   type FoundryScheduleTiming,
   type FoundryScheduleTimingInput,
 } from "./schedule.js";
+export {
+  activationScheduleRevision,
+  scheduleOccurrenceId,
+  scheduleRevisionMatches,
+  type FoundryScheduleOccurrence,
+  type FoundryScheduleOccurrenceFilter,
+  type FoundryScheduleOccurrenceStatus,
+} from "./schedule-occurrences.js";
 export {
   EMPTY_NATIVE_REGISTRY,
   FOUNDRY_LAYER_BRAND,
@@ -191,6 +254,10 @@ export {
   type FoundryInstallable,
   type FoundryCapabilityKind,
   type FoundryAgentApplication,
+  type FoundryAppMcp,
+  type FoundryAppMcpTool,
+  type FoundryAppToolDecision,
+  type FoundryInstalledApp,
   type FoundryApp,
   type FoundryAccountSessionAdapter,
   type FoundryCapabilityRegistry,
@@ -237,6 +304,8 @@ export {
   type FoundryRuntimeOptions,
 } from "./runtime.js";
 export {
+  DEFAULT_APPROVAL_EXPIRES_AFTER_MS,
+  DEFAULT_APPROVAL_WAIT_MS,
   FOUNDRY_APPROVAL_DIRECTORY_ENV,
   FoundryApprovalDisplayManager,
   createFoundryApproval,
@@ -245,6 +314,7 @@ export {
   withFoundryPermissions,
   type FoundryApproval,
   type FoundryApprovalDecision,
+  type FoundryApprovalPolicy,
   type FoundryApprovalStatus,
 } from "./approval.js";
 export {
@@ -393,3 +463,14 @@ export {
   type PlaybookSubscriptionTarget,
   type PlaybookSubscriptionTargetInput,
 } from "./subscription.js";
+
+export { restrictApp, type AppRestrictions } from "./capabilities.js";
+export type { DurableSubagents, DurableSubagentOptions, DurableSubagentOwnership, AgentMessageReceipt } from "./durable-subagents.js";
+export {
+  builtinAllowed,
+  FOUNDRY_BUILTIN_TOOLS,
+  isFoundryBuiltin,
+  type FoundryBuiltinGroup,
+  type FoundryBuiltinsPolicy,
+  type FoundryBuiltinTool,
+} from "./builtins.js";

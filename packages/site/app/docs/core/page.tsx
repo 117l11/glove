@@ -1,4 +1,7 @@
 import { CodeBlock } from "@/components/code-block";
+import { docsMetadata } from "@/lib/docs-nav";
+
+export const metadata = docsMetadata("/docs/core");
 
 const tableWrapStyle: React.CSSProperties = {
   overflowX: "auto",
@@ -104,13 +107,13 @@ export default function CorePage() {
       </p>
 
       <CodeBlock
-        code={`import { Glove, MemoryStore, Displaymanager, createAdapter } from "glove-core";
+        code={`import { Glove, MemoryStore, DisplayManager, createAdapter } from "glove-core";
 import { z } from "zod";
 
 const agent = new Glove({
   store: new MemoryStore("session-1"),
   model: createAdapter({ provider: "anthropic" }),
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: {
     compaction_instructions: "Summarize the conversation.",
@@ -157,13 +160,13 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
           ],
           [
             "model",
-            "ModelAdapter",
-            "The model adapter for language model communication. Required.",
+            "ModelAdapter | (() => ModelAdapter)",
+            "The model adapter for language model communication, or a sync function that returns one. The function is called before every model request (each turn, each step between tools, and compaction's summary request), and the adapter it returns is given the system prompt first. Required.",
           ],
           [
             "displayManager",
             "DisplayManagerAdapter",
-            "The display manager adapter for UI slot management. Required.",
+            "The display manager adapter for UI slot management. Optional; defaults to a new DisplayManager.",
           ],
           [
             "systemPrompt",
@@ -182,8 +185,8 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
           ],
           [
             "compaction_config",
-            "CompactionConfig",
-            "Configuration for automatic context window compaction. Required.",
+            "CompactionConfig | (() => CompactionConfig)",
+            "Configuration for automatic context window compaction, or a sync function that returns it. The function is called each time a setting is read: the turn limit before every model call, the token limit after each response, and the instructions when compaction runs. Required.",
           ],
           [
             "enableToolResultSummary?",
@@ -240,6 +243,11 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
             "Swap the display manager. Builder-form (chainable) and runtime-form. Subagents typically call this on the child to share the parent's display stack mid-run.",
           ],
           [
+            "filterTools(filter: ToolFilter)",
+            "IGloveBuilder",
+            "Narrow the tools offered to each model request. The filter runs before every model call with the tools that passed their own include and { messages, signal }, and returns the tools to keep (matched by name, registration order kept). Filters run in the order added; each sees the previous result. A filtered-out tool is refused if the model calls it.",
+          ],
+          [
             "build(store?: StoreAdapter)",
             "IGloveRunnable",
             "Finalize configuration and return a runnable agent. If no store was supplied to the constructor and one is supplied here, the executor's already-folded tools (including auto-registered skill/subagent dispatch tools) and subscribers are transferred onto the freshly-built executor.",
@@ -255,9 +263,14 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
             "Send a request string or ContentPart[] to the agent and receive the result. Available after build().",
           ],
           [
-            "setModel(model: ModelAdapter)",
+            "resumeToolCalls(signal?)",
+            "Promise<ModelPromptResult | undefined>",
+            "Carry on a turn that stopped at a deferred permission (TurnSuspended): run the tool calls left without a result, then continue the turn. Save the person's decision first with store.setPermission. Undefined when there is nothing to resume.",
+          ],
+          [
+            "setModel(model: ModelAdapter | (() => ModelAdapter))",
             "void",
-            "Replace the model adapter at runtime. Useful for model switching mid-session.",
+            "Replace the model at runtime with an adapter, or with a function called before every model request. Useful for model switching mid-session.",
           ],
           [
             "setSystemPrompt(prompt: string)",
@@ -285,7 +298,7 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
           [
             "model",
             "ModelAdapter",
-            "Read-only access to the active model adapter.",
+            "Read-only access to the active model adapter. With a model function, its current answer.",
           ],
           [
             "serverMode",
@@ -327,9 +340,24 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
             "When true, the tool runs to completion even if the abort signal fires (e.g. from voice barge-in). Use for mutation-critical tools. Defaults to false.",
           ],
           [
+            "deferred?",
+            "boolean",
+            "When true, do runs when the turn ends instead of when the model calls the tool: for actions that must come after the reply, such as ending a call. The model is told the call is queued. See Deferred tools. Defaults to false.",
+          ],
+          [
+            "include?",
+            "(tool: GloveFoldArgs<I>, context: { messages, signal }) => boolean | Promise<boolean>",
+            "Decide before each model request whether the tool is offered; absent means always. Re-evaluated before every model call, including between tool steps. Runs before filterTools, which can narrow further but not bring the tool back. A tool left out of a request is refused if the model calls it.",
+          ],
+          [
+            "group?",
+            "ToolGroup — { include?, filter? }",
+            "The set this tool was mounted with. Tools sharing a group object are selected together: the group's include is asked per tool after the tool's own, then its filter runs once per model request over the group's tools that passed. Tool mounters (mountMcp, mountImage, useResourcesCurator, mountWorkingEnvironment, …) build one from their include / filter options; with neither, all their tools are offered. REPL mounts (mountJs, mountPy, mountLisp) apply include / filter to the functions in the REPL's scope instead.",
+          ],
+          [
             "do",
-            "(input: I, display: DisplayManagerAdapter, glove: IGloveRunnable, signal?: AbortSignal) => Promise<ToolResultData>",
-            "The tool's implementation. Receives validated input, the parent's display manager, the running Glove instance (use to fold further tools at runtime), and the active request's AbortSignal. Forward the signal into long-running internal work so abort propagates.",
+            "(input: I, display: DisplayManagerAdapter, glove: IGloveRunnable, signal?: AbortSignal, selection?: ToolSelectionContext) => Promise<ToolResultData>",
+            "The tool's implementation. Receives input parsed and validated by inputSchema when provided; jsonSchema-only tools receive raw arguments and must validate in the implementation or bridged service. Also receives the parent's display manager, the running Glove instance (use to fold further tools at runtime), and the active request's AbortSignal. Forward the signal into long-running internal work so abort propagates. selection is the { messages, tools, signal } the calling model request chose its tools with — the same object for every call from one response, absent outside the agent loop.",
           ],
           [
             "generateToolSummary?",
@@ -355,6 +383,16 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
             "processRequest(request, signal?)",
             "(request: string | ContentPart[], signal?: AbortSignal) => Promise<ModelPromptResult | Message>",
             "Send a user request to the agent and get the response. Parses /hook and /skill directives; @mentions reach the model verbatim.",
+          ],
+          [
+            "resumeToolCalls?(signal?)",
+            "(signal?: AbortSignal) => Promise<ModelPromptResult | undefined>",
+            "Optional. Carry on a turn that stopped at a deferred permission. See Deferred permissions below.",
+          ],
+          [
+            "addDeferredToolGate?(gate)",
+            "(gate: (signal?: AbortSignal) => void | Promise<void>) => () => void",
+            "Optional. Hold the turn's queued deferred tool calls until gate resolves, for a host that knows when the reply has been delivered. Returns a function that removes the gate. See Deferred tools below.",
           ],
           [
             "fold<I>(args: GloveFoldArgs<I>)",
@@ -383,8 +421,13 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
           ],
           [
             "setModel(model)",
-            "(model: ModelAdapter) => void",
-            "Swap the model adapter at runtime.",
+            "(model: ModelAdapter | (() => ModelAdapter)) => void",
+            "Swap the model at runtime: an adapter, or a function called before every model request.",
+          ],
+          [
+            "selectTools(tools, context)",
+            "(tools: ReadonlyArray<Tool>, context: ToolSelectionContext) => Promise<Tool[]>",
+            "Run the request's tool selection (each tool's include, group filters, then filterTools) over the tools given, registered or not. Use it to hold tools reached another way, such as from a REPL, to what the request would offer.",
           ],
           [
             "setSystemPrompt(prompt)",
@@ -410,6 +453,36 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
             "removeSubscriber(s)",
             "(s: SubscriberAdapter) => void",
             "Detach a previously attached SubscriberAdapter.",
+          ],
+          [
+            "addContextProvider(fn)",
+            "(fn: RuntimeContextProvider) => () => void",
+            "Append transient live state at the model-input tail before every model call. Returns an unregister function.",
+          ],
+          [
+            "getRuntimeContext(signal?)",
+            "(signal?: AbortSignal) => Promise<Message[]>",
+            "Resolve the context providers, for runtimes that build their own model input (realtime sessions).",
+          ],
+          [
+            "addTurnPreparer(fn)",
+            "(fn: TurnPreparer) => () => void",
+            "Register work to run before every turn, inside the turn queue: requests and event wakes run preparers first, in order; a throw fails that turn. Returns an unregister function.",
+          ],
+          [
+            "prepareTurn(signal?)",
+            "(signal?: AbortSignal) => Promise<void>",
+            "Run the turn preparers. For runtimes that drive the agent without processRequest.",
+          ],
+          [
+            "notifySubscribers(type, data)",
+            "NotifySubscribersFunction",
+            "Deliver an event to the subscribers added with addSubscriber, so activity from another runtime reaches them like a text turn's.",
+          ],
+          [
+            "holdTurns(options?)",
+            "({ signal?, onEvent? }) => Promise<TurnHold>",
+            "Wait for the turns ahead, then hold the turn queue until release(). Requests and event wakes wait; emitted events queue for the holder (takeEvents) instead of waking the model. historyContext() returns the \"history\" context a request would save.",
           ],
           [
             "displayManager",
@@ -440,9 +513,9 @@ const result = await agent.processRequest("What is the weather in Tokyo?");`}
       </p>
 
       <CodeBlock
-        code={`import { Displaymanager } from "glove-core/display-manager";
+        code={`import { DisplayManager } from "glove-core/display-manager";
 
-const dm = new Displaymanager();
+const dm = new DisplayManager();
 
 dm.subscribe((stack) => {
   console.log("Display stack changed:", stack);
@@ -713,8 +786,8 @@ const result = await pm.run(messages, tools);`}
 
       <p>
         <code>
-          new PromptMachine(model: ModelAdapter, ctx: Context, systemPrompt:
-          string, enableToolResultSummary?: boolean)
+          new PromptMachine(model: ModelAdapter | (() =&gt; ModelAdapter), ctx:
+          Context, systemPrompt: string, enableToolResultSummary?: boolean)
         </code>
       </p>
 
@@ -817,9 +890,9 @@ const results = await executor.executeToolStack();`}
             "Queue a tool call for execution.",
           ],
           [
-            "executeToolStack(handOver?: HandOverFunction, signal?: AbortSignal)",
+            "executeToolStack(handOver?: HandOverFunction, signal?: AbortSignal, offered?: string[], selection?: ToolSelectionContext)",
             "Promise<ToolResult[]>",
-            "Execute all queued tool calls and return their results. Clears the stack after execution.",
+            "Execute all queued tool calls and return their results. Clears the stack after execution. offered names the tools the calling request was given (others are refused as unknown); selection is that request's selection context, passed to each tool's run.",
           ],
         ]}
       />
@@ -867,6 +940,14 @@ await observer.tryCompaction();`}
           context_compaction_limit?: number,
           escape_compaction_threshold?: number)
         </code>
+      </p>
+
+      <p>
+        In place of the instructions and the two limits, the fourth argument
+        can be a whole <code>CompactionConfig</code>, or a sync function that
+        returns one and is read each time a setting is used. Values set on
+        the observer (<code>setMaxTurns</code> and the other setters, or the
+        properties below) win over it.
       </p>
 
       <h3>Properties</h3>
@@ -1022,6 +1103,163 @@ try {
       </p>
 
       {/* ================================================================== */}
+      {/* DEFERRED PERMISSIONS                                               */}
+      {/* ================================================================== */}
+      <h2 id="deferred-permissions">Deferred permissions</h2>
+
+      <p>
+        A permission prompt does not have to be answered while the turn waits. A display
+        manager that will not decide now throws <code>ToolPermissionDeferred</code> from{" "}
+        <code>pushAndWait</code>. The turn stops at that tool call: calls before it in the
+        same step keep their results, and no result is recorded for it or the calls after
+        it. The request rejects with <code>TurnSuspended</code>, whose{" "}
+        <code>deferral.data</code> is whatever you passed (such as an approval id) and whose{" "}
+        <code>pending</code> are the calls left without a result.
+      </p>
+      <p>
+        Later, possibly in another process, save the person&apos;s decision and resume.
+        The call runs (or is refused) without asking again, and the turn continues as if it
+        had never stopped. Foundry builds durable approvals on this.
+      </p>
+
+      <CodeBlock
+        code={`import { DisplayManager, ToolPermissionDeferred, isTurnSuspended } from "glove-core";
+
+class LaterDisplay extends DisplayManager {
+  async pushAndWait(slot) {
+    if (slot.renderer !== "permission_request") return super.pushAndWait(slot);
+    const ticket = await saveForLater(slot.input); // { toolName, toolInput, toolCallId }
+    throw new ToolPermissionDeferred("Waiting for the person.", { ticket });
+  }
+}
+
+try {
+  await agent.processRequest("Email Lena that 8 works");
+} catch (err) {
+  if (!isTurnSuspended(err)) throw err;
+  // err.pending[0] is the send_email call. Nothing ran for it.
+}
+
+// Hours later, the person approved:
+await store.setPermission("send_email", "granted", input);
+const result = await agent.resumeToolCalls(); // runs send_email, then the model carries on`}
+        language="typescript"
+      />
+
+      <p>
+        <code>resumeToolCalls</code> returns <code>undefined</code> when the latest tool step
+        has nothing pending, or when the conversation moved on after it (any message other than
+        tool results follows it). Use <code>isToolPermissionDeferred</code> and{" "}
+        <code>isTurnSuspended</code> rather than <code>instanceof</code> when more than one
+        copy of glove-core may be loaded.
+      </p>
+
+      {/* ================================================================== */}
+      {/* DEFERRED TOOLS                                                     */}
+      {/* ================================================================== */}
+      <h2 id="deferred-tools">Deferred tools</h2>
+
+      <p>
+        Some actions have to come after the model&apos;s reply: ending a call, handing the
+        conversation to someone else, closing a session. Run when the model calls them, they
+        cut the reply off. Fold the tool with <code>deferred: true</code> and its{" "}
+        <code>do</code> runs when the turn ends instead. This section is the reference; the{" "}
+        <a href="/docs/deferred-tools">Deferred Tools</a> guide walks through it.
+      </p>
+
+      <CodeBlock
+        code={`agent.fold({
+  name: "end_call",
+  description: "End the call. Call it, then say goodbye: it runs after your reply.",
+  inputSchema: z.object({ reason: z.string() }),
+  deferred: true,
+  async do({ reason }) {
+    await room.disconnect(reason);
+    return { status: "success", data: "The call ended." };
+  },
+});`}
+        language="typescript"
+      />
+
+      <ul>
+        <li>
+          <strong>When the model calls it</strong>, the call&apos;s permission and input are
+          checked as usual, so a refusal or a bad input reaches the model while it can still
+          react. A call that passes is queued, and the model is answered with an
+          acknowledgement that says so (a <code>ToolResult</code> with{" "}
+          <code>deferred: true</code>). The loop carries on.
+        </li>
+        <li>
+          <strong>When the turn ends</strong>, the queued calls run in the order they were
+          made: after the final response, before <code>turn_end</code> and before{" "}
+          <code>processRequest</code> resolves. Permission is not asked for again, and{" "}
+          <code>do</code> gets no <code>selection</code>. A call that fails does not fail the
+          turn.
+        </li>
+        <li>
+          <strong>What each call did</strong> is saved to history as a message with{" "}
+          <code>framework_context: &quot;deferred_tools&quot;</code>. Its text tells the model
+          on the next turn; its <code>deferred_tool_results</code> are the same results for
+          your UI. <code>isDeferredToolResultsMessage</code> recognises it with any store.
+        </li>
+        <li>
+          <strong>A turn that is aborted or fails</strong> drops its queued calls, and the
+          saved message says they did not run. A caller who interrupts the goodbye is not
+          hung up on.
+        </li>
+        <li>
+          <strong>A turn suspended at a deferred permission</strong> keeps its queued calls
+          for <code>resumeToolCalls</code>, in a new process too. If the conversation moves
+          on instead, they are dropped at the next request.
+        </li>
+      </ul>
+
+      <p>
+        Subscribers get <code>tool_use_deferred</code> when a call is queued, and its{" "}
+        <code>tool_use_start</code> and <code>tool_use_result</code> when it runs, so each
+        call still has exactly one result.
+      </p>
+
+      <h3 id="deferred-tool-gates">Waiting for the reply to be delivered</h3>
+
+      <p>
+        The loop ends when the model has written its reply, which can be before the person has
+        received it. A gate holds the queued calls until your host says the reply has landed:
+      </p>
+
+      <CodeBlock
+        filename="server.ts"
+        code={`const removeGate = agent.addDeferredToolGate?.(async (signal) => {
+  await stream.flushed({ signal });   // resolve when the reply has reached the client
+});`}
+      />
+
+      <p>
+        Gates run once per turn, after the final reply, and only when a call is queued. If the
+        turn is aborted while a gate waits, the queued calls are dropped and the turn still
+        returns its reply.
+      </p>
+
+      <h3 id="deferred-tools-voice">Voice and realtime</h3>
+
+      <p>
+        <code>GloveVoice</code> registers a gate of its own, so a deferred tool runs after the
+        reply&apos;s speech has finished playing. <code>RealtimeSession</code> and{" "}
+        <code>RealtimeAgent</code> run their tools themselves and queue deferred calls the same
+        way: the model is acknowledged, the call runs when the reply that follows has been
+        spoken, and a caller who interrupts that reply cancels it. The{" "}
+        <a href="/docs/deferred-tools">Deferred Tools</a> guide covers each runtime, the
+        cases where a queued call does not run, and what to defer.
+      </p>
+
+      <p>
+        A caller that drives the <code>Executor</code> directly opts in with the last argument
+        of <code>executeToolStack</code>: <code>{"{ queue }"}</code> collects deferred calls
+        instead of running them, and <code>{"{ settling: true }"}</code> runs collected calls
+        without asking permission again. Without it a deferred tool runs at once.
+      </p>
+
+      {/* ================================================================== */}
       {/* MODEL ADAPTER                                                      */}
       {/* ================================================================== */}
       <h2 id="model-adapter">ModelAdapter</h2>
@@ -1056,7 +1294,7 @@ try {
           [
             "setSystemPrompt(systemPrompt)",
             "void",
-            "Update the system prompt used for subsequent requests.",
+            "Store the system prompt for the next request. Glove calls it immediately before every request, so read the prompt synchronously when prompt() is called, before any await; Gloves with different prompts can then share one adapter, even concurrently.",
           ],
         ]}
       />
@@ -1123,22 +1361,37 @@ try {
 
       <CodeBlock
         code={`type SubscriberEvent =
-  | { type: "text_delta"; text: string }
-  | { type: "tool_use"; id: string; name: string; input: unknown }
+  // Only to subscribers with modelRequests: true
+  | { type: "model_request"; request_id: string; model: string;
+      purpose: "turn" | "compaction"; system_prompt: string;
+      messages: ReadonlyArray<Message>; tools: ReadonlyArray<ModelRequestTool> }
+  | { type: "model_request_end"; request_id: string; model: string; duration_ms: number;
+      status: "success" | "error" | "aborted"; error?: string;
+      messages?: ReadonlyArray<Message>; tokens_in?: number; tokens_out?: number }
+  | { type: "turn_start"; turn_id: string; trigger: "request" | "events" | "resume" }
+  | { type: "turn_end"; turn_id: string; trigger: "request" | "events" | "resume";
+      status: "success" | "error" | "aborted" | "suspended"; duration_ms: number; error?: string }
+  // Streamed events carry the request_id of the model request they belong to
+  | { type: "text_delta"; text: string; request_id?: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown; request_id?: string }
   | { type: "model_response"; text: string; tool_calls?: ToolCall[];
-      stop_reason?: string; tokens_in?: number; tokens_out?: number }
+      stop_reason?: string; tokens_in?: number; tokens_out?: number; request_id?: string }
   | { type: "model_response_complete"; text: string; tool_calls?: ToolCall[];
-      stop_reason?: string; tokens_in?: number; tokens_out?: number }
+      stop_reason?: string; tokens_in?: number; tokens_out?: number; request_id?: string }
+  | { type: "tool_use_start"; id?: string; name: string; input: unknown; waited_ms: number }
+  | { type: "tool_use_deferred"; id?: string; name: string; input: unknown }
   | { type: "tool_use_result"; tool_name: string; call_id?: string;
-      result: ToolResultData }
+      result: ToolResultData; id?: string; name?: string; duration_ms?: number }
   | { type: "compaction_start"; current_token_consumption: number }
   | { type: "compaction_end"; current_token_consumption: number;
       summary_message: Message; consumption: TokenConsumptionCounter }
   | { type: "token_consumption"; consumption: TokenConsumptionCounter }
   | { type: "hook_invoked"; name: string }
   | { type: "skill_invoked"; name: string; source: "user" | "agent"; args?: string }
-  | { type: "subagent_invoked"; name: string; prompt: string }
-  | { type: "subagent_completed"; name: string; status: "success" | "error"; message?: string };`}
+  | { type: "subagent_invoked"; name: string; prompt: string; call_id?: string }
+  | { type: "subagent_completed"; name: string; status: "success" | "error";
+      message?: string; call_id?: string }
+  | { type: "inbox_injected"; ids: string[]; tags: string[]; phase: "request" | "loop" };`}
         language="typescript"
       />
 
@@ -1148,14 +1401,34 @@ try {
         headers={["Event", "Emitted by", "Description"]}
         rows={[
           [
+            "model_request",
+            "PromptMachine",
+            "A model call is about to be sent: the system prompt, messages (runtime context at the tail) and tools exactly as the adapter gets them. Only delivered to subscribers that set modelRequests: true, since it carries the whole conversation on every call.",
+          ],
+          [
+            "model_request_end",
+            "PromptMachine",
+            "The call with that request_id ended: duration, success, error or aborted, the response messages and tokens. Delivered like model_request.",
+          ],
+          [
+            "turn_start",
+            "Glove",
+            'A turn began. trigger is "request" (processRequest), "events" (queued events woke the agent) or "resume" (resumeToolCalls). A subagent\'s turns arrive inside its parent\'s.',
+          ],
+          [
+            "turn_end",
+            "Glove",
+            'The turn with that turn_id ended: status "success", "error", "aborted", or "suspended" at a deferred permission, with its duration.',
+          ],
+          [
             "text_delta",
             "Model adapter (streaming)",
-            "Incremental text fragment from the model. Use to render streaming text in the UI.",
+            "Incremental text fragment from the model. Use to render streaming text in the UI. Core adds the request_id of the model request it came from.",
           ],
           [
             "tool_use",
             "Model adapter (streaming)",
-            "The model is invoking a tool. Contains the tool id, name, and parsed input.",
+            "The model asked for a tool call, often while still streaming and before the call runs. Contains the tool id, name, parsed input and request_id.",
           ],
           [
             "model_response",
@@ -1166,6 +1439,16 @@ try {
             "model_response_complete",
             "Model adapter (streaming)",
             "Final aggregated response after streaming finishes. Same shape as model_response.",
+          ],
+          [
+            "tool_use_start",
+            "Executor",
+            "A tool call started running, after the calls ahead of it in the step, its permission check and input validation. waited_ms is the time the permission check (including a person deciding) and validation took. Calls that never run (denied, invalid, unknown, aborted) get a tool_use_result without one.",
+          ],
+          [
+            "tool_use_deferred",
+            "Executor",
+            "A call to a deferred tool passed its permission check and validation and was queued. Its tool_use_start and tool_use_result arrive when it runs: after the final response, before turn_end. If the turn is aborted or fails, its tool_use_result is aborted and there is no start.",
           ],
           [
             "tool_use_result",
@@ -1205,7 +1488,12 @@ try {
           [
             "subagent_completed",
             "Executor",
-            "Closes the subagent_invoked bracket with a 1:1 guarantee — fired even on abort or factory failure.",
+            "Closes the subagent_invoked bracket with a 1:1 guarantee — fired even on abort or factory failure. Both brackets carry the call_id of the glove_invoke_subagent call.",
+          ],
+          [
+            "inbox_injected",
+            "Agent",
+            'Resolved inbox items were saved to history for the model to read: ids, tags, and phase ("request" before a request\'s message, "loop" at a tool-step boundary).',
           ],
         ]}
       />
@@ -1733,9 +2021,14 @@ const durable = await store.createSubAgentStore("planner", true);        // cach
             "When true, the tool runs to completion despite abort signals. Essential for tools that perform mutations the user has committed to (e.g. checkout, payment).",
           ],
           [
-            "run(input, handOver?, signal?)",
+            "deferred?",
+            "boolean",
+            "When true, calls to this tool are queued and run when the turn ends. The agent loop, GloveVoice, RealtimeSession and RealtimeAgent all honour it. A caller that runs the Executor itself runs the tool at once unless it passes a deferral to executeToolStack.",
+          ],
+          [
+            "run(input, handOver?, signal?, selection?)",
             "Promise<ToolResultData>",
-            "Execute the tool with validated input. handOver delegates to the renderer / display stack. signal is the active request's AbortSignal — forward it into long-running internal work (e.g. a child Glove run) so abort propagates. Tools marked unAbortable should ignore signal.",
+            "Execute the tool with input parsed and validated by input_schema when provided. jsonSchema-only tools receive raw arguments and must validate in the implementation or bridged service. handOver delegates to the renderer / display stack. signal is the active request's AbortSignal — forward it into long-running internal work (e.g. a child Glove run) so abort propagates. Tools marked unAbortable should ignore signal. selection is the calling request's tool-selection context.",
           ],
           [
             "generateSummary?(args)",
@@ -1935,7 +2228,7 @@ export const readFile: GloveFoldArgs<{ path: string; from?: number; to?: number 
         code={`const agent = new Glove({
   store: new MemoryStore("session"),
   model: createAdapter({ provider: "anthropic" }),
-  displayManager: new Displaymanager(),
+  displayManager: new DisplayManager(),
   systemPrompt: "You are a helpful assistant.",
   compaction_config: { compaction_instructions: "Summarize so far." },
   enableToolResultSummary: true,
@@ -2055,10 +2348,11 @@ export const readFile: GloveFoldArgs<{ path: string; from?: number; to?: number 
 
       <p>
         For tools where the check itself depends on the input,{" "}
-        <code>Tool.requiresPermission</code> also accepts a function. Return{" "}
-        <code>true</code> to require a check for that input, <code>false</code>{" "}
-        to skip it entirely. This lets a single tool gate writes but not reads
-        without store-side rules.
+        <code>Tool.requiresPermission</code> also accepts a function, sync or
+        async (it is awaited). Return <code>true</code> to require a check for
+        that input, <code>false</code> to skip it entirely. This lets a single
+        tool gate writes but not reads without store-side rules, or consult a
+        policy service before deciding.
       </p>
 
       <h3 id="permission-key">permissionKey</h3>
@@ -2268,7 +2562,7 @@ const available = getAvailableProviders();
           [
             "provider",
             "string",
-            "Provider ID. One of: openai, anthropic, openrouter, gemini, minimax, kimi, glm, mimo, ollama, lmstudio, bedrock.",
+            "Provider ID. One of: openai, anthropic, openrouter, vercel, gemini, minimax, kimi, glm, mimo, ollama, lmstudio, bedrock.",
           ],
           [
             "model?",
@@ -2318,7 +2612,7 @@ const available = getAvailableProviders();
           [
             "cache?",
             "boolean | PromptCacheOptions",
-            'Prompt caching. Pass true for sensible defaults or { ttl: "5m" | "1h" } to tune the lifetime. Anthropic / anthropic-compat place cache_control breakpoints on the tools + system prefix and the latest turn; Bedrock inserts cachePoint checkpoints; OpenRouter forwards cache_control upstream. openai/gemini/minimax/kimi/glm/mimo/ollama/lmstudio cache automatically (no request-side effect). Defaults to off.',
+            'Prompt caching. Pass true for sensible defaults or { ttl: "5m" | "1h" } to tune the lifetime. Anthropic / anthropic-compat place cache_control breakpoints on the tools + system prefix and the latest turn; Bedrock inserts cachePoint checkpoints; OpenRouter and the Vercel AI Gateway forward cache_control upstream. openai/gemini/minimax/kimi/glm/mimo/ollama/lmstudio cache automatically (no request-side effect). Defaults to off.',
           ],
         ]}
       />
@@ -2424,8 +2718,9 @@ createAdapter({ provider: "anthropic", cache: { ttl: "1h" } });`}
           Bedrock&apos;s <code>CacheTTL</code>.
         </li>
         <li>
-          <strong>openrouter</strong> — <code>cache_control</code> breakpoints
-          forwarded to the upstream Anthropic / Gemini model.
+          <strong>openrouter</strong> / <strong>vercel</strong> —{" "}
+          <code>cache_control</code> breakpoints forwarded to the upstream
+          Anthropic / Gemini model.
         </li>
         <li>
           <strong>openai / gemini / minimax / kimi / glm / mimo / ollama /
@@ -2540,6 +2835,7 @@ const total = await store.getTokenConsumption?.();`}
           ["openai", "OPENAI_API_KEY", "gpt-4.1"],
           ["anthropic", "ANTHROPIC_API_KEY", "claude-sonnet-4-20250514"],
           ["openrouter", "OPENROUTER_API_KEY", "anthropic/claude-sonnet-4"],
+          ["vercel", "AI_GATEWAY_API_KEY (or VERCEL_OIDC_TOKEN)", "anthropic/claude-sonnet-4"],
           ["gemini", "GEMINI_API_KEY", "gemini-2.5-flash"],
           ["minimax", "MINIMAX_API_KEY", "MiniMax-M2.5"],
           ["kimi", "MOONSHOT_API_KEY", "kimi-k2.5"],

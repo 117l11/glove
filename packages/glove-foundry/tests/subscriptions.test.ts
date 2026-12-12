@@ -137,6 +137,38 @@ test("an inbound playbook lazily provisions one or many subscribed agents", asyn
     assert.deepEqual(repeated.map((run) => run.id), runs.map((run) => run.id));
     assert.equal((await runtime.listAgentInstances()).length, 2);
 
+    // Another thread provisions its own pair, and wakes only them: the
+    // subscription's playbook on thread-1's agents does not match for them.
+    const otherThread = await runtime.dispatchInbound({
+      routeId: route.id,
+      eventId: "event-2",
+      threadKey: "thread-2",
+      raw: { type: "ticket.created", text: "Another ticket" },
+    });
+    assert.equal(otherThread.length, 2);
+    const byId = new Map((await runtime.listAgentInstances()).map((agent) => [agent.id, agent]));
+    assert.equal(byId.size, 4);
+    assert.ok(otherThread.every((run) => byId.get(run.agentId!)?.provisioningKey?.includes("thread-2")),
+      "thread-1's agents are not woken by thread-2's event");
+
+    // An instance that holds the same playbook without the subscription having
+    // provisioned it (here, created directly) still matches it.
+    const direct = await runtime.createAgent(agents[0]!.definitionId, {
+      context: { role: "direct" },
+      installations: [install(support)],
+      playbooks: [playbook],
+    });
+    const thirdThread = await runtime.dispatchInbound({
+      routeId: route.id,
+      eventId: "event-3",
+      threadKey: "thread-3",
+      raw: { type: "ticket.created", text: "A third ticket" },
+    });
+    assert.equal(thirdThread.length, 3);
+    assert.ok(thirdThread.some((run) => run.agentId === direct.id), "the directly created instance wakes");
+    assert.equal(thirdThread.filter((run) => run.agentId !== direct.id).length, 2, "and only thread-3's provisioned pair besides it");
+    await runtime.configureAgent(direct.id, { playbooks: [] });
+
     await runtime.deletePlaybookSubscription(subscription.id);
     const firstPrincipalRuns = await runtime.dispatchInbound({
       routeId: route.id,
@@ -154,7 +186,9 @@ test("an inbound playbook lazily provisions one or many subscribed agents", asyn
       conversationScope: "agent",
       raw: { type: "ticket.created", text: "Continue from another channel." },
     });
-    assert.equal(firstPrincipalRuns.length, 2);
+    // Deleted, the subscription no longer routes; its playbook stays on the
+    // instances it made (a pair per thread, three threads).
+    assert.equal(firstPrincipalRuns.length, 6);
     assert.deepEqual(
       firstPrincipalRuns.map((run) => run.conversationId).sort(),
       secondPrincipalRuns.map((run) => run.conversationId).sort(),

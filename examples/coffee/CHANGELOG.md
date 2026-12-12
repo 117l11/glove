@@ -1,5 +1,104 @@
 # glove-coffee
 
+## 1.0.14
+
+### Patch Changes
+
+- Updated dependencies [[`98b8e00`](https://github.com/porkytheblack/glove/commit/98b8e00ce658d7ce270380523cf7cdf6ebf07f9a), [`485efed`](https://github.com/porkytheblack/glove/commit/485efedad7f2126da72bd6b5115cadb0e8a8ae6b), [`1f2dc14`](https://github.com/porkytheblack/glove/commit/1f2dc14da91d656c392f76e6529786d35fecab3a), [`98b8e00`](https://github.com/porkytheblack/glove/commit/98b8e00ce658d7ce270380523cf7cdf6ebf07f9a), [`cce629d`](https://github.com/porkytheblack/glove/commit/cce629d592ebacad0505fdc7ab2f038f07fcb301), [`d373dc3`](https://github.com/porkytheblack/glove/commit/d373dc3319c3b22c3500860b86e71f9aafdcc4e2)]:
+  - glove-react@4.2.0
+  - glove-core@4.10.0
+  - glove-voice@3.7.0
+  - glove-sqlite@3.0.15
+  - glove-next@3.2.7
+
+## 1.0.13
+
+### Patch Changes
+
+- Updated dependencies [[`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810), [`695503d`](https://github.com/porkytheblack/glove/commit/695503dd4cb7758789540e203e6990a02edba810)]:
+  - glove-core@4.9.0
+  - glove-react@4.1.0
+  - glove-sqlite@3.0.14
+  - glove-voice@3.6.12
+  - glove-next@3.2.6
+
+## 1.0.12
+
+### Patch Changes
+
+- Updated dependencies [[`f72b9b4`](https://github.com/porkytheblack/glove/commit/f72b9b4ac749ca4f9098940a2c96c7878d1bdc60)]:
+  - glove-core@4.8.0
+  - glove-sqlite@3.0.13
+  - glove-voice@3.6.11
+  - glove-next@3.2.5
+  - glove-react@4.0.11
+
+## 1.0.11
+
+### Patch Changes
+
+- Updated dependencies [[`dbc7e0f`](https://github.com/porkytheblack/glove/commit/dbc7e0fcb44cd1ee57d389a83c92b00fd6d9be3c), [`d51fc4b`](https://github.com/porkytheblack/glove/commit/d51fc4ba6f775960ee09825b15b5b9ff81e36599), [`5b24bf7`](https://github.com/porkytheblack/glove/commit/5b24bf7b559684fb28c18c231e67014b167842a3)]:
+  - glove-core@4.7.0
+  - glove-sqlite@3.0.12
+  - glove-voice@3.6.10
+  - glove-next@3.2.4
+  - glove-react@4.0.10
+
+## 1.0.10
+
+### Patch Changes
+
+- Updated dependencies [[`ca88985`](https://github.com/porkytheblack/glove/commit/ca8898526d5baeabe0469921658977451dab921c), [`ca88985`](https://github.com/porkytheblack/glove/commit/ca8898526d5baeabe0469921658977451dab921c)]:
+  - glove-core@4.6.0
+  - glove-sqlite@3.0.11
+  - glove-voice@3.6.9
+  - glove-next@3.2.3
+  - glove-react@4.0.9
+
+## 1.0.9
+
+### Patch Changes
+
+- Updated dependencies [[`6f04d7e`](https://github.com/porkytheblack/glove/commit/6f04d7e1db19b30676254753c6a2a68c04d427cb)]:
+  - glove-core@4.5.0
+  - glove-sqlite@3.0.10
+  - glove-voice@3.6.8
+  - glove-next@3.2.2
+  - glove-react@4.0.8
+
+## 1.0.8
+
+### Patch Changes
+
+- Updated dependencies [[`d1d9508`](https://github.com/porkytheblack/glove/commit/d1d95086ce5738619e3eddaa66dfbd1abfe4d2e1), [`c6f6cb4`](https://github.com/porkytheblack/glove/commit/c6f6cb4bb1c81357ca16f9fa043890cc0a9ff325), [`d1d9508`](https://github.com/porkytheblack/glove/commit/d1d95086ce5738619e3eddaa66dfbd1abfe4d2e1)]:
+  - glove-core@4.4.0
+  - glove-react@4.0.7
+  - glove-sqlite@3.0.9
+  - glove-voice@3.6.7
+  - glove-next@3.2.1
+
+## 1.0.7
+
+### Patch Changes
+
+- Updated dependencies [[`109e40d`](https://github.com/porkytheblack/glove/commit/109e40dddafe3bfe1ac2dd113ca325f440613ad8)]:
+  - glove-core@4.3.0
+  - glove-next@3.2.0
+  - glove-sqlite@3.0.8
+  - glove-voice@3.6.6
+  - glove-react@4.0.6
+
+## 1.0.6
+
+### Patch Changes
+
+- Updated dependencies [[`0fb8e0b`](https://github.com/porkytheblack/glove/commit/0fb8e0b8725cbf09e283c00438f2b35dc5faab5b)]:
+  - glove-core@4.2.0
+  - glove-sqlite@3.0.7
+  - glove-voice@3.6.5
+  - glove-next@3.1.6
+  - glove-react@4.0.5
+
 ## 1.0.5
 
 ### Patch Changes
